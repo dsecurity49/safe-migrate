@@ -1,0 +1,74 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import HeadToHeadBenchmarks from '../../components/HeadToHeadBenchmarks.astro';
+import { withBase } from '../../lib/paths';
+import '../../styles/docs.css';
+---
+
+<BaseLayout
+  title="safe-migrate vs Eugene | PostgreSQL Migration Linting"
+  description="Honest comparison and 300-case PostgreSQL 15-19 benchmark of safe-migrate and Eugene (lint and trace modes)."
+  headerVariant="docs"
+  canonicalPath="/vs/eugene/"
+  markdownTwinPath="/vs/eugene.md"
+>
+  <article class="container docs-page">
+    <p class="mono vs-eyebrow">
+      Updated December 2026 · <a href={withBase('/compare/')}>All comparisons</a> ·{' '}
+      <a href={withBase('/benchmarks/')}>Benchmarks</a>
+    </p>
+    <h1>safe-migrate vs Eugene</h1>
+    <p class="docs-lead">
+      Eugene is a Rust PostgreSQL migration checker with two modes: fast static{' '}
+      <code>eugene lint</code> and live <code>eugene trace</code>, which runs your migration inside
+      a transaction against a real Postgres instance and inspects <code>pg_locks</code> directly.{' '}
+      <code>safe-migrate</code> stays 100% offline in PRs by simulating PG 14 to 19 locks against an
+      encrypted snapshot of your production schema and row counts.
+    </p>
+
+    <HeadToHeadBenchmarks toolNames={['Eugene (lint)', 'Eugene (trace)']} />
+
+    <div class="two-col">
+      <section class="panel-card">
+        <h3>Pick safe-migrate if</h3>
+        <ul>
+          <li>
+            You want row-count-aware checks and catalog dependency analysis in PRs without running a
+            live Postgres database or Docker container in CI.
+          </li>
+          <li>
+            Your migrations include non-transactional statements like{' '}
+            <code>CREATE INDEX CONCURRENTLY</code>, <code>REINDEX CONCURRENTLY</code>, or{' '}
+            <code>VACUUM</code> (which <code>eugene trace</code> cannot wrap in a rollback
+            transaction and logs as errors in the benchmark above).
+          </li>
+          <li>
+            You need broader PG 14 to 19 coverage across RLS policies, logical replication,
+            partitioning, and multi-file chains.
+          </li>
+        </ul>
+      </section>
+
+      <section class="panel-card">
+        <h3>Pick Eugene if</h3>
+        <ul>
+          <li>
+            You already have an ephemeral Postgres instance in CI and want exact runtime{' '}
+            <code>pg_locks</code> observation from <code>eugene trace</code> for transactional
+            migrations.
+          </li>
+          <li>
+            You want very high precision (low false-positive rate) on core lock patterns from a
+            focused Rust binary.
+          </li>
+        </ul>
+      </section>
+    </div>
+
+    <p>
+      Next: <a href={withBase('/benchmarks/')}>Full 300-case benchmarks</a>,{' '}
+      <a href={withBase('/guides/ci-setup/')}>CI Setup guide</a>, or{' '}
+      <a href={withBase('/rules/')}>browse all 81 rules</a>.
+    </p>
+  </article>
+</BaseLayout>

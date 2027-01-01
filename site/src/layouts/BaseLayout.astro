@@ -41,6 +41,11 @@ const navItems = [
     href: withBase('/compare/'),
     matchPrefixes: [withBase('/compare/'), withBase('/vs/')],
   },
+  {
+    label: 'Benchmarks',
+    href: withBase('/benchmarks/'),
+    matchPrefixes: [withBase('/benchmarks/')],
+  },
 ];
 
 function isNavActive(prefixes: string[]): boolean {
@@ -177,6 +182,7 @@ const cspDirectives = [
           <a href={withBase('/rules/')}>Rules</a>
           <a href={withBase('/guides/ci-setup/')}>CI Setup</a>
           <a href={withBase('/compare/')}>Compare</a>
+          <a href={withBase('/benchmarks/')}>Benchmarks</a>
           <a href={withBase('/llms.txt')}>llms.txt</a>
           <a href={REPO_URL} target="_blank" rel="noopener noreferrer">GitHub</a>
         </div>

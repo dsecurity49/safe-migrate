@@ -19,6 +19,7 @@ const STATIC_PATHS = [
   '/compare/',
   '/benchmarks/',
   '/vs/squawk/',
+  '/vs/eugene/',
   '/vs/atlas/',
   '/vs/pgfence/',
   '/vs/migrationpilot/',

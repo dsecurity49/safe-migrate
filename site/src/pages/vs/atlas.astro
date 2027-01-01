@@ -13,7 +13,8 @@ import '../../styles/docs.css';
 >
   <article class="container docs-page">
     <p class="mono vs-eyebrow">
-      Updated December 2026 · <a href={withBase('/compare/')}>All comparisons</a>
+      Updated December 2026 · <a href={withBase('/compare/')}>All comparisons</a> ·{' '}
+      <a href={withBase('/benchmarks/')}>Benchmarks</a>
     </p>
     <h1>safe-migrate vs Atlas</h1>
     <p class="docs-lead">
@@ -22,6 +23,17 @@ import '../../styles/docs.css';
       PostgreSQL migrations in CI against an encrypted snapshot of your real schema, under MIT /
       Apache-2.0.
     </p>
+
+    <section class="panel-card atlas-bench-note">
+      <h3>Why Atlas is not in the 300-case SQL linter table</h3>
+      <p class="atlas-bench-note-body">
+        Our <a href={withBase('/benchmarks/')}>open 300-case benchmark</a> evaluates standalone
+        PostgreSQL SQL-file linters (<code>safe-migrate</code>, Squawk, Eugene, pgfence, and
+        MigrationPilot) against a shared live schema. Atlas runs lint checks inside its dev-database
+        migration directory workflow (<code>atlas migrate lint</code>) rather than as a standalone
+        single-file SQL linter, so it is compared on workflow and capabilities below instead.
+      </p>
+    </section>
 
     <div class="two-col">
       <section class="panel-card">
@@ -44,8 +56,19 @@ import '../../styles/docs.css';
     </div>
 
     <p>
-      Next: <a href={withBase('/guides/ci-setup/')}>CI Setup guide</a> or{' '}
+      Next: <a href={withBase('/benchmarks/')}>Full 300-case benchmarks</a>,{' '}
+      <a href={withBase('/guides/ci-setup/')}>CI Setup guide</a>, or{' '}
       <a href={withBase('/rules/')}>browse all 81 rules</a>.
     </p>
   </article>
 </BaseLayout>
+
+<style>
+  .atlas-bench-note {
+    margin: 24px 0;
+  }
+
+  .atlas-bench-note-body {
+    margin-bottom: 0;
+  }
+</style>

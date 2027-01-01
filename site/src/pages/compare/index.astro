@@ -1,12 +1,16 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import { loadBenchmarkResults } from '../../lib/action-meta';
 import { withBase } from '../../lib/paths';
 import '../../styles/docs.css';
+
+const results = loadBenchmarkResults();
+const latestRun = results?.by_pg_version.at(-1);
 ---
 
 <BaseLayout
-  title="Compare safe-migrate vs Atlas, Squawk, pgfence & MigrationPilot"
-  description="Honest side-by-side comparison of PostgreSQL migration linters: where safe-migrate fits best and where Atlas, Squawk, pgfence, or MigrationPilot are stronger."
+  title="Compare safe-migrate vs Squawk, Eugene, pgfence, MigrationPilot & Atlas"
+  description="Side-by-side capability comparison and 300-case PostgreSQL 15-19 benchmark summary for safe-migrate, Squawk, Eugene, pgfence, MigrationPilot, and Atlas."
   headerVariant="docs"
   canonicalPath="/compare/"
   markdownTwinPath="/compare.md"
@@ -15,10 +19,73 @@ import '../../styles/docs.css';
     <h1>How safe-migrate compares</h1>
     <p class="docs-lead">
       Every PostgreSQL migration linter makes a different trade-off between speed, accuracy, and
-      whether CI needs a live database. Here is where <code>safe-migrate</code> fits best, and
-      where another tool is probably a better pick for your team.
+      whether CI needs a live database. Below are both the live 300-case benchmark numbers and the
+      capability trade-offs so you can see where <code>safe-migrate</code> fits and where another
+      tool wins.
     </p>
 
+    {results && latestRun && (
+      <section class="compare-bench">
+        <h2>
+          {results.corpus_total_cases}-case benchmark summary (PostgreSQL {latestRun.pg_version})
+        </h2>
+        <p>
+          All tools scored symmetrically against the same live schema (~700k rows, partitioned
+          tables, views, triggers, RLS, logical replication) under default CI blocking gates
+          (<strong>Block</strong>) and warnings-included (<strong>Any</strong>).
+        </p>
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Tool</th>
+                <th>Class</th>
+                <th>Err</th>
+                <th>Block P</th>
+                <th>Block R</th>
+                <th>Block F1</th>
+                <th>Any F1</th>
+                <th>Wall</th>
+              </tr>
+            </thead>
+            <tbody>
+              {latestRun.tools.map((row) => (
+                <tr>
+                  <td>
+                    <strong>{row.tool}</strong>{' '}
+                    <span class="mono compare-ver">{row.version}</span>
+                  </td>
+                  <td class="mono compare-class">{row.guarantee_class}</td>
+                  <td class="mono">{row.errors}</td>
+                  <td class="mono">{row.precision_pct.toFixed(1)}%</td>
+                  <td class="mono">{row.recall_pct.toFixed(1)}%</td>
+                  <td class="mono"><strong>{row.f1_pct.toFixed(1)}%</strong></td>
+                  <td class="mono">{row.any_finding.f1_pct.toFixed(1)}%</td>
+                  <td class="mono">{row.wall_seconds.toFixed(1)}s</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p class="compare-bench-link">
+          See PostgreSQL 15.20, 18.7, and 19.0 tables, scoring rules, and reproduction scripts on
+          the <a href={withBase('/benchmarks/')}>full Benchmarks page</a>.
+        </p>
+      </section>
+    )}
+
+    <h2>Tool-by-tool breakdowns</h2>
+    <p>
+      Each page includes head-to-head PG 15, 18, and 19 benchmark scores alongside feature
+      trade-offs (checked against releases as of December 2026):{' '}
+      <a href={withBase('/vs/squawk/')}>vs Squawk</a>,{' '}
+      <a href={withBase('/vs/eugene/')}>vs Eugene</a>,{' '}
+      <a href={withBase('/vs/pgfence/')}>vs pgfence</a>,{' '}
+      <a href={withBase('/vs/migrationpilot/')}>vs MigrationPilot</a>, and{' '}
+      <a href={withBase('/vs/atlas/')}>vs Atlas</a>.
+    </p>
+
+    <h2>Capability matrix</h2>
     <div class="data-table-wrap">
       <table class="data-table">
         <thead>
@@ -26,6 +93,7 @@ import '../../styles/docs.css';
             <th>Capability</th>
             <th>safe-migrate</th>
             <th>Squawk</th>
+            <th>Eugene</th>
             <th>pgfence</th>
             <th>MigrationPilot</th>
           </tr>
@@ -35,6 +103,7 @@ import '../../styles/docs.css';
             <td>Runtime</td>
             <td>Single Rust binary</td>
             <td>Rust binary + npm</td>
+            <td>Single Rust binary</td>
             <td>Node / TypeScript</td>
             <td>Node + PGlite (PG 18)</td>
           </tr>
@@ -43,12 +112,14 @@ import '../../styles/docs.css';
             <td>Yes (encrypted cache)</td>
             <td>No (AST only)</td>
             <td>Optional live PG trace</td>
+            <td>Optional live PG trace</td>
             <td>Optional live PG / PGlite</td>
           </tr>
           <tr>
             <td>Transactional simulation</td>
             <td>PG 14-19, savepoints, <code>pg_depend</code></td>
             <td>Single-file AST</td>
+            <td>AST + live <code>pg_locks</code> trace</td>
             <td>AST + live trace</td>
             <td>AST + PGlite execution</td>
           </tr>
@@ -56,6 +127,7 @@ import '../../styles/docs.css';
             <td>Auto-fix patches</td>
             <td>No (text recipes only)</td>
             <td>Yes (quick fixes)</td>
+            <td>No</td>
             <td>Yes (<code>--fix</code>)</td>
             <td>Yes (20 rules)</td>
           </tr>
@@ -63,6 +135,7 @@ import '../../styles/docs.css';
             <td>IDE LSP / MCP / SARIF</td>
             <td>CLI, TUI, JSON v3, Markdown</td>
             <td>LSP / VS Code</td>
+            <td>CLI, JSON, Markdown</td>
             <td>LSP, VS Code, SARIF</td>
             <td>7-tool MCP, SARIF</td>
           </tr>
@@ -100,8 +173,8 @@ import '../../styles/docs.css';
           </li>
           <li>
             If you run heavy dynamic <code>DO $$</code> or PL/pgSQL migrations and want to execute
-            them against a real engine, MigrationPilot (PGlite) or pgfence trace will catch runtime
-            behavior that static analysis marks as <code>Tainted</code>.
+            them against a real engine, MigrationPilot (PGlite), Eugene trace, or pgfence trace will
+            catch runtime behavior that static analysis marks as <code>Tainted</code>.
           </li>
           <li>
             If IDE diagnostics, MCP servers, or GitHub Code Scanning SARIF uploads are top
@@ -110,14 +183,23 @@ import '../../styles/docs.css';
         </ul>
       </section>
     </div>
-
-    <h2>Tool-by-tool breakdowns</h2>
-    <p>
-      Checked against current releases as of December 2026:
-      <a href={withBase('/vs/squawk/')}>vs Squawk</a>,{' '}
-      <a href={withBase('/vs/atlas/')}>vs Atlas</a>,{' '}
-      <a href={withBase('/vs/pgfence/')}>vs pgfence</a>, and{' '}
-      <a href={withBase('/vs/migrationpilot/')}>vs MigrationPilot</a>.
-    </p>
   </article>
 </BaseLayout>
+
+<style>
+  .compare-bench {
+    margin: 8px 0 28px;
+  }
+
+  .compare-ver,
+  .compare-class {
+    color: var(--text-muted);
+    font-size: 0.78rem;
+  }
+
+  .compare-bench-link {
+    font-size: 0.9rem;
+    color: var(--text-muted);
+    margin-top: 8px;
+  }
+</style>

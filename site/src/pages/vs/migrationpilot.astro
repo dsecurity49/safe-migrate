@@ -1,5 +1,6 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import HeadToHeadBenchmarks from '../../components/HeadToHeadBenchmarks.astro';
 import { withBase } from '../../lib/paths';
 import '../../styles/docs.css';
 ---
@@ -13,7 +14,8 @@ import '../../styles/docs.css';
 >
   <article class="container docs-page">
     <p class="mono vs-eyebrow">
-      Updated December 2026 · <a href={withBase('/compare/')}>All comparisons</a>
+      Updated December 2026 · <a href={withBase('/compare/')}>All comparisons</a> ·{' '}
+      <a href={withBase('/benchmarks/')}>Benchmarks</a>
     </p>
     <h1>safe-migrate vs MigrationPilot</h1>
     <p class="docs-lead">
@@ -22,6 +24,8 @@ import '../../styles/docs.css';
       SQL execution and no Node runtime, just a single Rust binary simulating PG 14 to 19 locks
       against your synced catalog snapshot.
     </p>
+
+    <HeadToHeadBenchmarks toolNames={['MigrationPilot']} />
 
     <div class="two-col">
       <section class="panel-card">
@@ -43,7 +47,8 @@ import '../../styles/docs.css';
     </div>
 
     <p>
-      Next: <a href={withBase('/guides/ci-setup/')}>CI Setup guide</a> or{' '}
+      Next: <a href={withBase('/benchmarks/')}>Full 300-case benchmarks</a>,{' '}
+      <a href={withBase('/guides/ci-setup/')}>CI Setup guide</a>, or{' '}
       <a href={withBase('/rules/')}>browse all 81 rules</a>.
     </p>
   </article>
