@@ -62,10 +62,12 @@ disabled = false  # enable an opt-in rule`;
         <code>0</code> (<span class="badge badge-safe">SAFE</span>,{' '}
         <span class="badge badge-warn">CAUTIOUS</span>, or{' '}
         <span class="badge badge-warn">SAFE WITH RISK</span>): no blocking Tier 1 issues found, or
-        running with <code>advisory: true</code>.
+        blocking findings downgraded by <code>advisory: 'true'</code> in GitHub Actions.
       </li>
       <li>
-        <code>1</code>: operational error (bad TOML, missing or unreadable cache, or failed sync).
+        <code>1</code>: operational error (bad TOML, unreadable or corrupt cache, wrong decryption
+        key, or failed sync). If no cache file exists yet, <code>safe-migrate</code> falls back to
+        no-cache analysis with reduced confidence rather than exiting <code>1</code>.
       </li>
       <li>
         <code>2</code> (<span class="badge badge-halt">HALT</span>): at least one blocking Tier 1

@@ -26,7 +26,7 @@ URL: ${absoluteUrl('/vs/pgfence/')}
 
 pgfence excels in TypeScript/Node repos with auto-fix patches (--fix), ORM migration extraction (TypeORM, Knex, Kysely, Sequelize), LSP/VS Code support, SARIF output, and live PostgreSQL tracing.
 
-- Pick safe-migrate if you want a single static Rust binary with no Node.js or Docker in CI, PR isolation via encrypted SMCACHE15 snapshots, and static PG 14-19 catalog dependency checks without executing SQL.
+- Pick safe-migrate if you want a single static Rust binary with no Node.js or Docker in CI, PR isolation via encrypted schema cache snapshots, and static PG 14-19 catalog dependency checks without executing SQL.
 - Pick pgfence if you want automated SQL rewrites (--fix), ORM extraction, native SARIF/LSP support, or live lock tracing against a PostgreSQL instance.
 `,
   migrationpilot: `# safe-migrate vs MigrationPilot

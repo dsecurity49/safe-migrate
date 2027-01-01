@@ -28,7 +28,7 @@ import '../../styles/docs.css';
         <h3>Pick safe-migrate if</h3>
         <ul>
           <li>You want a single static Rust binary with no Node.js runtime or Docker containers in CI.</li>
-          <li>You want PR jobs completely isolated from production database credentials using encrypted <code>SMCACHE15</code> snapshots.</li>
+          <li>You want PR jobs completely isolated from production database credentials using encrypted schema cache snapshots.</li>
           <li>You need PG 14 to 19 catalog dependency checks (views, triggers, RLS policies, publications, subscriptions, partitioned tables) without executing SQL.</li>
         </ul>
       </section>
@@ -36,7 +36,7 @@ import '../../styles/docs.css';
       <section class="panel-card">
         <h3>Pick pgfence if</h3>
         <ul>
-          <li>You want automatic SQL rewrites via <code>pgfence --fix</code> or ORM extraction for TypeORM, Knex, Kysely, and Sequelize.</li>
+          <li>You want automatic SQL rewrites via <code>pgfence analyze --fix migration.sql</code> or ORM extraction for TypeORM, Knex, Kysely, and Sequelize.</li>
           <li>You need native SARIF output for GitHub Code Scanning or a VS Code / LSP extension.</li>
           <li>You want live lock tracing via <code>pgfence trace</code> against a real PostgreSQL instance.</li>
         </ul>

@@ -26,7 +26,7 @@ import '../../styles/docs.css';
       Instead of connecting every pull request to a live database, CI splits the work into two
       separate jobs. A scheduled sync job runs inside a protected environment with a read-only
       PostgreSQL role (<code>SAFE_MIGRATE_DATABASE_URL</code>), pulls catalog metadata, and
-      encrypts the <code>SMCACHE15</code> file with <code>XChaCha20-Poly1305</code> using{' '}
+      encrypts the schema cache file with <code>XChaCha20-Poly1305</code> using{' '}
       <code>SAFE_MIGRATE_CACHE_KEY</code>.
     </p>
     <p>
@@ -40,13 +40,15 @@ import '../../styles/docs.css';
     <h2>Binary and local safeguards</h2>
     <ul>
       <li>
-        Cache files use 256-bit <code>XChaCha20-Poly1305</code> authenticated encryption (64 hex
-        characters), which protects schema metadata at rest in GitHub Actions caches and catches
-        tampering.
+        Local cache encryption is opt-in (enable <code>cache_encryption = true</code> or pass{' '}
+        <code>SAFE_MIGRATE_CACHE_KEY</code>); the split CI workflow enables it by default using
+        256-bit <code>XChaCha20-Poly1305</code> authenticated encryption (64 hex characters) to
+        protect schema metadata at rest and catch tampering.
       </li>
       <li>
-        Cache reads, writes, and migration directory scans open files with <code>O_NOFOLLOW</code>{' '}
-        and reject symlink traversal.
+        Cache reads, writes, and migration directory scans reject symlinks using{' '}
+        <code>O_NOFOLLOW</code> where supported on Unix alongside <code>symlink_metadata</code>{' '}
+        checks.
       </li>
       <li>
         Inline SQL ignore comments are disabled by default (<code>allow_inline_suppressions = false</code>).

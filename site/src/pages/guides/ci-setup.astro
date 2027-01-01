@@ -180,7 +180,9 @@ const prompts = {
     <div class="tab-panel" data-ci-panel="preview">
       <p>
         Needs no secrets and no database connection. Setting <code>no-cache: 'true'</code> and{' '}
-        <code>advisory: 'true'</code> posts findings on PRs while always exiting <code>0</code>.
+        <code>advisory: 'true'</code> writes findings to the GitHub Actions job summary and
+        workflow annotations while exiting <code>0</code> on blocking findings (operational errors
+        still fail).
       </p>
       <CodeBlock code={tier1Workflow} lang="yaml" label=".github/workflows/safe-migrate.yml" />
     </div>
@@ -209,7 +211,7 @@ const prompts = {
       <CodeBlock
         code={tier3SyncWorkflow}
         lang="yaml"
-        label=".github/workflows/safe-migrate-sync.yml (trusted)"
+        label=".github/workflows/safe-migrate-baseline.yml (trusted)"
       />
       <CodeBlock
         code={tier3PrWorkflow}
@@ -221,13 +223,14 @@ const prompts = {
     <h2>3-week rollout without breaking merges</h2>
     <ol>
       <li>
-        Week 1: turn on <code>advisory: 'true'</code> and <code>changed-only: 'true'</code>. PRs
-        get comments on migration changes, exit <code>0</code>, and never block merges.
+        Week 1: turn on <code>advisory: 'true'</code> and <code>changed-only: 'true'</code>. Runs
+        write job summaries and annotations on migration changes without blocking merges on lint
+        findings.
       </li>
       <li>
         Week 2: run{' '}
         <code>safe-migrate init github-actions --path migrations --configure-secrets</code> so the
-        encrypted <code>SMCACHE15</code> baseline refreshes on a schedule.
+        encrypted schema baseline refreshes on a schedule.
       </li>
       <li>
         Week 3: switch <code>advisory: 'false'</code> and mark the job as a required check. Avoid{' '}
@@ -263,7 +266,7 @@ const prompts = {
         <code>SAFE_MIGRATE_DATABASE_URL</code>; do not use <code>pull_request_target</code> to
         expose secrets to untrusted forks. Keep <code>merge_group:</code> alongside{' '}
         <code>pull_request:</code> if you use GitHub Merge Queue. Runners must be version{' '}
-        <code>&gt;= 2.327.1</code> (Node 24). Upgrading from Cache V14 to V15 requires running{' '}
+        <code>&gt;= 2.327.1</code> (Node 24). After upgrading across cache format versions, re-run{' '}
         <code>safe-migrate sync</code> once.
       </p>
     </div>

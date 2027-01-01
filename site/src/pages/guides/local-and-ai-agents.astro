@@ -27,37 +27,63 @@ safe-migrate lint --cache examples/demo/.safe-migrate.cache \\
   --config examples/demo/safe-migrate.toml \\
   --file examples/demo/002_blocking_index.sql`;
 
-const claudePostToolHook = `{
-  "hooks": {
-    "PostToolUse": [
-      {
-        "matcher": "Edit|Write",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash -c 'f=$(jq -r .tool_input.file_path); [[ \"$f\" == *.sql ]] || exit 0; out=$(safe-migrate lint -f \"$f\" 2>&1); rc=$?; if [ $rc -eq 2 ]; then echo \"$out\" >&2; exit 2; fi; exit 0'"
-          }
-        ]
-      }
-    ]
-  }
-}`;
+const claudePostToolHook = JSON.stringify(
+  {
+    hooks: {
+      PostToolUse: [
+        {
+          matcher: 'Edit|Write',
+          hooks: [
+            {
+              type: 'command',
+              command: [
+                "bash -c '",
+                'f=$(jq -r .tool_input.file_path); ',
+                '[[ "$f" == *.sql ]] || exit 0; ',
+                'out=$(safe-migrate lint -f "$f" 2>&1); rc=$?; ',
+                'if [ "$rc" -eq 2 ]; then printf "%s\\n" "$out" >&2; exit 2; fi; ',
+                "exit 0'",
+              ].join(''),
+            },
+          ],
+        },
+      ],
+    },
+  },
+  null,
+  2
+);
 
-const claudePreToolHook = `{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Write",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash -c 'f=$(jq -r .tool_input.file_path); [[ \"$f\" == *.sql ]] || exit 0; tmp=$(mktemp); trap \"rm -f $tmp\" EXIT; jq -r .tool_input.content > \"$tmp\"; out=$(safe-migrate lint -f \"$tmp\" 2>&1); rc=$?; if [ $rc -eq 2 ]; then jq -n --arg r \"$out\" \"{hookSpecificOutput:{hookEventName:\\\"PreToolUse\\\",permissionDecision:\\\"deny\\\",permissionDecisionReason:$r}}\"; exit 0; fi; exit 0'"
-          }
-        ]
-      }
-    ]
-  }
-}`;
+const claudePreToolHook = JSON.stringify(
+  {
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: 'Write',
+          hooks: [
+            {
+              type: 'command',
+              command: [
+                "bash -c '",
+                'input=$(cat); ',
+                'f=$(printf "%s" "$input" | jq -r .tool_input.file_path); ',
+                '[[ "$f" == *.sql ]] || exit 0; ',
+                'tmp=$(mktemp); trap "rm -f \\"$tmp\\"" EXIT; ',
+                'printf "%s" "$input" | jq -r .tool_input.content > "$tmp"; ',
+                'out=$(safe-migrate lint -f "$tmp" 2>&1); rc=$?; ',
+                'if [ "$rc" -eq 2 ]; then ',
+                'jq -n --arg r "$out" "{hookSpecificOutput:{hookEventName:\\"PreToolUse\\",permissionDecision:\\"deny\\",permissionDecisionReason:\\$r}}"; ',
+                "fi; exit 0'",
+              ].join(''),
+            },
+          ],
+        },
+      ],
+    },
+  },
+  null,
+  2
+);
 
 const cursorRule = `---
 description: Run safe-migrate on PostgreSQL migration files before finishing SQL edits
@@ -93,7 +119,7 @@ const setupPrompt = `Read ${llmsUrl}. Install safe-migrate if missing, configure
 ---
 
 <BaseLayout
-  title="Local Workflow & AI Agents — safe-migrate"
+  title="Local Workflow & AI Agents | safe-migrate"
   description="Use safe-migrate locally with auto_sync, interactive TUI, lint-chain, and verified Claude Code, Cursor, Copilot, and AGENTS.md hooks."
   headerVariant="docs"
   canonicalPath="/guides/local-and-ai-agents/"
@@ -158,12 +184,12 @@ const setupPrompt = `Read ${llmsUrl}. Install safe-migrate if missing, configure
       <CodeBlock
         code={claudePostToolHook}
         lang="json"
-        label=".claude/settings.json — PostToolUse (lint after Edit/Write)"
+        label=".claude/settings.json: PostToolUse (lint after Edit/Write)"
       />
       <CodeBlock
         code={claudePreToolHook}
         lang="json"
-        label=".claude/settings.json — PreToolUse (block unsafe Write before disk)"
+        label=".claude/settings.json: PreToolUse (block unsafe Write before disk)"
       />
     </div>
 

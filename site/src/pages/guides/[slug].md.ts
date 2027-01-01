@@ -58,7 +58,7 @@ GRANT pg_read_all_data TO safe_migrate_ro;
 
 ## Fork PRs & Runners
 
-Fork PRs never receive \`SAFE_MIGRATE_CACHE_KEY\` or \`SAFE_MIGRATE_DATABASE_URL\`; never use \`pull_request_target\` to expose secrets. Runners must be \`>= 2.327.1\` (Node 24). Cache V14 to V15 requires re-running \`safe-migrate sync\`.
+Fork PRs never receive \`SAFE_MIGRATE_CACHE_KEY\` or \`SAFE_MIGRATE_DATABASE_URL\`; never use \`pull_request_target\` to expose secrets. Runners must be \`>= 2.327.1\` (Node 24). After upgrading across cache format versions, re-run \`safe-migrate sync\`.
 
 ## Action Inputs (${inputs.length})
 
@@ -104,7 +104,7 @@ Set \`framework = "<preset>"\` in \`safe-migrate.toml\` so implicit transaction 
 
 Supported presets (11): \`prisma\`, \`drizzle\`, \`flyway\`, \`liquibase\`, \`diesel\`, \`sqlx\`, \`goose\`, \`alembic\`, \`rails\`, \`supabase\`, \`golang-migrate\`.
 
-\`safe-migrate lint-chain -d <dir>\` auto-detects 8 directory layouts (flat numeric/timestamped SQL, Flyway \`V<ver>__*.sql\`, Prisma \`<dir>/migration.sql\`, Diesel \`<dir>/up.sql\`, Drizzle, Supabase, SQLx \`.up.sql\`, and golang-migrate \`.up.sql\`) while skipping rollback \`down.sql\` files.
+\`safe-migrate lint-chain -d <dir>\` auto-detects 7 directory layouts (flat SQL, Prisma \`<dir>/migration.sql\`, Diesel \`<dir>/up.sql\`, Drizzle, Supabase, Flyway \`V<ver>__*.sql\`, and golang-migrate \`.up.sql\`) while skipping rollback \`down.sql\` files.
 `,
     },
     {
@@ -124,7 +124,7 @@ Key \`safe-migrate.toml\` settings:
 
 Exit codes:
 - \`0\`: SAFE, CAUTIOUS, or SAFE WITH RISK (no blocking Tier 1 findings, or advisory mode)
-- \`1\`: operational error (invalid config, missing/corrupt cache, unreadable SQL)
+- \`1\`: operational error (invalid config, unreadable/corrupt cache, wrong decryption key, or unreadable SQL; when no cache file exists yet, safe-migrate falls back to no-cache analysis with reduced confidence)
 - \`2\`: HALT (one or more blocking Tier 1 findings)
 `,
     },
@@ -134,9 +134,9 @@ Exit codes:
 
 URL: ${absoluteUrl('/guides/security/')}
 
-- **Split CI trust boundary:** A scheduled sync job in a protected environment holds \`SAFE_MIGRATE_DATABASE_URL\` and encrypts the \`SMCACHE15\` snapshot with 256-bit \`XChaCha20-Poly1305\` (\`SAFE_MIGRATE_CACHE_KEY\`). Pull request jobs only receive \`SAFE_MIGRATE_CACHE_KEY\` and read \`safe-migrate.toml\` from \`origin/main\` via \`config-ref\`.
+- **Split CI trust boundary:** A scheduled sync job in a protected environment holds \`SAFE_MIGRATE_DATABASE_URL\` and encrypts the schema cache snapshot with 256-bit \`XChaCha20-Poly1305\` (\`SAFE_MIGRATE_CACHE_KEY\`; opt-in locally, on by default in the split CI workflow). Pull request jobs only receive \`SAFE_MIGRATE_CACHE_KEY\` and read \`safe-migrate.toml\` from \`origin/main\` via \`config-ref\`.
 - **Zero SQL execution:** Analysis is 100% static AST + transactional catalog simulation; untrusted PR SQL is never executed.
-- **Local hardening:** \`O_NOFOLLOW\` symlink containment, \`allow_inline_suppressions = false\` by default, SHA-256 release checksums, and SLSA build provenance attestations.
+- **Local hardening:** symlink rejection via \`O_NOFOLLOW\` on Unix and \`symlink_metadata\` checks, \`allow_inline_suppressions = false\` by default, SHA-256 release checksums, and SLSA build provenance attestations.
 `,
     },
   ];
