@@ -96,18 +96,39 @@ function makeTierClass(tier: string): string {
   return 'badge badge-safe';
 }
 
+const copyTimers = new WeakMap<HTMLButtonElement, number>();
+
 async function copyText(text: string, btn: HTMLButtonElement, idleLabel: string) {
+  const labelEl = btn.querySelector('.code-action-label');
+  const prev = copyTimers.get(btn);
+  if (prev) window.clearTimeout(prev);
+
+  const setLabel = (val: string) => {
+    if (labelEl) labelEl.textContent = val;
+    else btn.textContent = val;
+  };
+
   try {
     await navigator.clipboard.writeText(text);
-    btn.textContent = 'Copied';
-    setTimeout(() => {
-      btn.textContent = idleLabel;
-    }, 1500);
+    btn.dataset.state = 'copied';
+    setLabel('Copied');
+    copyTimers.set(
+      btn,
+      window.setTimeout(() => {
+        delete btn.dataset.state;
+        setLabel(idleLabel);
+      }, 1500)
+    );
   } catch {
-    btn.textContent = 'Copy failed';
-    setTimeout(() => {
-      btn.textContent = idleLabel;
-    }, 1500);
+    btn.dataset.state = 'failed';
+    setLabel('Copy failed');
+    copyTimers.set(
+      btn,
+      window.setTimeout(() => {
+        delete btn.dataset.state;
+        setLabel(idleLabel);
+      }, 1500)
+    );
   }
 }
 
@@ -136,6 +157,8 @@ function initPlayground() {
   const copyPrBtn = document.getElementById('pg-copy-pr') as HTMLButtonElement | null;
   const shareBtn = document.getElementById('pg-share-btn') as HTMLButtonElement | null;
   const issueLink = document.getElementById('pg-issue-link') as HTMLAnchorElement | null;
+  const countVerdictEl = document.getElementById('pg-count-verdict') as HTMLElement | null;
+  const countNotEvalEl = document.getElementById('pg-count-noteval') as HTMLElement | null;
 
   let currentFilename = 'migration.sql';
   let lastResponse: AnalyzeResponse | null = null;
@@ -160,7 +183,17 @@ function initPlayground() {
         sql({ dialect: PostgreSQL }),
         syntaxHighlighting(sqlHighlight),
         editorTheme,
-        keymap.of([...defaultKeymap, ...historyKeymap]),
+        keymap.of([
+          {
+            key: 'Mod-Enter',
+            run: () => {
+              scheduleAnalyze(0);
+              return true;
+            },
+          },
+          ...defaultKeymap,
+          ...historyKeymap,
+        ]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             scheduleAnalyze(120);
@@ -240,8 +273,11 @@ function initPlayground() {
     }
   }
 
-  function setStatus(text: string) {
-    if (statusLine) statusLine.textContent = text;
+  function setStatus(text: string, tone: 'neutral' | 'ready' | 'error' = 'neutral') {
+    if (!statusLine) return;
+    statusLine.textContent = text;
+    statusLine.classList.toggle('is-ready', tone === 'ready');
+    statusLine.classList.toggle('is-error', tone === 'error');
   }
 
   // Output tab switcher
@@ -262,6 +298,22 @@ function initPlayground() {
   function renderResponse(res: AnalyzeResponse, elapsedMs: number) {
     lastResponse = res;
     syncCommandStrip();
+    if (copyPrBtn) copyPrBtn.disabled = !res.markdown;
+
+    const violationCount = Array.isArray(res.report_json?.violations)
+      ? res.report_json.violations.length
+      : 0;
+    const notEvalCount = Array.isArray(res.report_json?.not_evaluated)
+      ? res.report_json.not_evaluated.length
+      : 0;
+    if (countVerdictEl) {
+      countVerdictEl.textContent = String(violationCount);
+      countVerdictEl.hidden = violationCount === 0;
+    }
+    if (countNotEvalEl) {
+      countNotEvalEl.textContent = String(notEvalCount);
+      countNotEvalEl.hidden = notEvalCount === 0;
+    }
 
     // 1. Verdict & Recipe panel (strictly textContent + DOM nodes)
     if (verdictPanel) {
@@ -406,6 +458,9 @@ function initPlayground() {
 
   function renderError(message: string) {
     lastResponse = null;
+    if (copyPrBtn) copyPrBtn.disabled = true;
+    if (countVerdictEl) countVerdictEl.hidden = true;
+    if (countNotEvalEl) countNotEvalEl.hidden = true;
     if (jsonPanel) clearEl(jsonPanel);
     if (markdownPanel) clearEl(markdownPanel);
     if (notEvalPanel) clearEl(notEvalPanel);
@@ -424,6 +479,10 @@ function initPlayground() {
   function renderWorkerCrash(message: string) {
     renderError(message);
     if (!verdictPanel) return;
+    const errEl = verdictPanel.firstChild;
+    const wrap = document.createElement('div');
+    wrap.className = 'pg-error-wrap';
+    if (errEl) wrap.appendChild(errEl);
     const retryBtn = document.createElement('button');
     retryBtn.type = 'button';
     retryBtn.className = 'control-btn';
@@ -431,7 +490,8 @@ function initPlayground() {
     retryBtn.addEventListener('click', () => {
       spawnWorker();
     });
-    verdictPanel.appendChild(retryBtn);
+    wrap.appendChild(retryBtn);
+    verdictPanel.appendChild(wrap);
   }
 
   function spawnWorker() {
@@ -453,13 +513,13 @@ function initPlayground() {
       const msg = event.data;
       if (msg.type === 'ready') {
         workerReady = true;
-        setStatus(`WASM v${msg.version} ready · 0 bytes uploaded`);
+        setStatus(`WASM v${msg.version} ready · 0 bytes uploaded`, 'ready');
         dispatchAnalyze();
         return;
       }
       if (msg.type === 'init-error') {
         workerReady = false;
-        setStatus('WASM module not built in this preview');
+        setStatus('WASM module not built in this preview', 'error');
         renderError(msg.message);
         return;
       }
@@ -477,7 +537,7 @@ function initPlayground() {
       event.preventDefault();
       workerReady = false;
       workerCrashed = true;
-      setStatus('Analyzer worker crashed');
+      setStatus('Analyzer worker crashed', 'error');
       renderWorkerCrash(
         event.message || 'The WebAssembly analyzer worker encountered an unexpected error.'
       );
@@ -485,7 +545,7 @@ function initPlayground() {
 
     nextWorker.addEventListener('messageerror', () => {
       if (nextWorker !== worker) return;
-      setStatus('Analyzer worker communication error');
+      setStatus('Analyzer worker communication error', 'error');
       renderError('Failed to decode response from the WebAssembly analyzer worker.');
     });
 
@@ -543,7 +603,10 @@ function initPlayground() {
           setEditorSql(decoded.sql);
           setSelectIfValid(presetSelect, decoded.preset);
           setSelectIfValid(pgVersionSelect, String(decoded.pg_version));
-          if (configInput && decoded.config_toml) configInput.value = decoded.config_toml;
+          if (configInput && decoded.config_toml) {
+            configInput.value = decoded.config_toml;
+            configInput.closest('details')?.setAttribute('open', '');
+          }
           setStatus('Loaded shared migration from URL');
           return;
         }
@@ -614,8 +677,10 @@ function initPlayground() {
       e.preventDefault();
       dropZone.classList.add('is-dragging');
     });
-    dropZone.addEventListener('dragleave', () => {
-      dropZone.classList.remove('is-dragging');
+    dropZone.addEventListener('dragleave', (e) => {
+      if (!dropZone.contains(e.relatedTarget as Node | null)) {
+        dropZone.classList.remove('is-dragging');
+      }
     });
     dropZone.addEventListener('drop', (e) => {
       e.preventDefault();

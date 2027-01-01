@@ -19,37 +19,42 @@ const selectedTools = new Set(['safe-migrate (cached)', 'safe-migrate (static)',
       PostgreSQL {results.by_pg_version.map((r) => r.pg_version).join(', ')} clusters (generated{' '}
       <span class="mono">{results.generated_at}</span>).
     </p>
-    <div class="data-table-wrap">
+    <div class="data-table-wrap" tabindex="0" role="region" aria-label="Head-to-head benchmark results">
       <table class="data-table">
         <thead>
           <tr>
-            <th>PG</th>
-            <th>Tool</th>
-            <th title="Cases where the tool errored or failed to parse/execute">Err</th>
-            <th title="Precision under the default blocking CI gate: TP / (TP + FP)">Block P</th>
-            <th title="Recall under the default blocking CI gate: TP / (TP + FN)">Block R</th>
-            <th title="Harmonic mean of Block Precision and Block Recall">Block F1</th>
-            <th title="F1 score when warnings and advisories also count as findings">Any F1</th>
-            <th title="Total wall-clock runtime across the corpus">Wall</th>
+            <th scope="col">PG</th>
+            <th scope="col">Tool</th>
+            <th scope="col" class="num" title="Cases where the tool errored or failed to parse/execute">Err</th>
+            <th scope="col" class="num" title="Precision under the default blocking CI gate: TP / (TP + FP)">Block P</th>
+            <th scope="col" class="num" title="Recall under the default blocking CI gate: TP / (TP + FN)">Block R</th>
+            <th scope="col" class="num" title="Harmonic mean of Block Precision and Block Recall">Block F1</th>
+            <th scope="col" class="num" title="F1 score when warnings and advisories also count as findings">Any F1</th>
+            <th scope="col" class="num" title="Total wall-clock runtime across the corpus">Wall</th>
           </tr>
         </thead>
         <tbody>
-          {results.by_pg_version.map((run) =>
+          {results.by_pg_version.map((run, runIdx) =>
             run.tools
               .filter((row) => selectedTools.has(row.tool))
-              .map((row) => (
-                <tr>
+              .map((row, rowIdx) => (
+                <tr
+                  class={[
+                    row.tool === 'safe-migrate (cached)' ? 'row-highlight' : '',
+                    runIdx > 0 && rowIdx === 0 ? 'pg-group-start' : '',
+                  ].filter(Boolean).join(' ') || undefined}
+                >
                   <td class="mono">{run.pg_major}</td>
                   <td>
                     <strong>{row.tool}</strong>{' '}
                     <span class="mono h2h-ver">{row.version}</span>
                   </td>
-                  <td class="mono">{row.errors}</td>
-                  <td class="mono">{row.precision_pct.toFixed(1)}%</td>
-                  <td class="mono">{row.recall_pct.toFixed(1)}%</td>
-                  <td class="mono"><strong>{row.f1_pct.toFixed(1)}%</strong></td>
-                  <td class="mono">{row.any_finding.f1_pct.toFixed(1)}%</td>
-                  <td class="mono">{row.wall_seconds.toFixed(1)}s</td>
+                  <td class="mono num">{row.errors}</td>
+                  <td class="mono num">{row.precision_pct.toFixed(1)}%</td>
+                  <td class="mono num">{row.recall_pct.toFixed(1)}%</td>
+                  <td class="mono num"><strong>{row.f1_pct.toFixed(1)}%</strong></td>
+                  <td class="mono num">{row.any_finding.f1_pct.toFixed(1)}%</td>
+                  <td class="mono num">{row.wall_seconds.toFixed(1)}s</td>
                 </tr>
               ))
           )}
@@ -75,6 +80,10 @@ const selectedTools = new Set(['safe-migrate (cached)', 'safe-migrate (static)',
   .h2h-ver {
     color: var(--text-muted);
     font-size: 0.78rem;
+  }
+
+  .data-table :global(tr.pg-group-start td) {
+    border-top: 2px solid var(--border-control);
   }
 
   .h2h-note {

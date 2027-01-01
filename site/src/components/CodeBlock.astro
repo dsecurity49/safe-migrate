@@ -14,10 +14,23 @@ const displayLabel = label ?? lang.toUpperCase();
     <span class="code-label">{displayLabel}</span>
     <div class="code-bar-actions">
       <button type="button" class="code-action-btn" data-code-wrap aria-pressed="false">
-        Wrap
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 6h18" />
+          <path d="M3 12h15a3 3 0 1 1 0 6h-4" />
+          <path d="m16 16-2 2 2 2" />
+          <path d="M3 18h7" />
+        </svg>
+        <span class="code-action-label">Wrap</span>
       </button>
       <button type="button" class="code-action-btn" data-code-copy>
-        Copy
+        <svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="9" width="13" height="13" rx="2" />
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+        </svg>
+        <svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 6 9 17l-5-5" />
+        </svg>
+        <span class="code-action-label">Copy</span>
       </button>
     </div>
   </div>
@@ -28,6 +41,7 @@ const displayLabel = label ?? lang.toUpperCase();
 
 <script>
   const narrowMq = window.matchMedia('(max-width: 640px)');
+  const copyTimers = new WeakMap<HTMLButtonElement, number>();
 
   function isWrapped(block: HTMLElement): boolean {
     if (block.dataset.wrap === 'true') return true;
@@ -40,7 +54,10 @@ const displayLabel = label ?? lang.toUpperCase();
     if (!btn) return;
     const wrapped = isWrapped(block);
     btn.setAttribute('aria-pressed', String(wrapped));
-    btn.textContent = wrapped ? 'No wrap' : 'Wrap';
+    const label = btn.querySelector('.code-action-label');
+    if (label) {
+      label.textContent = wrapped ? 'No wrap' : 'Wrap';
+    }
   }
 
   function syncAutoBlocks() {
@@ -69,19 +86,30 @@ const displayLabel = label ?? lang.toUpperCase();
       const block = copyBtn.closest('.code-block');
       const codeEl = block?.querySelector('pre code');
       if (!codeEl) return;
-      const defaultLabel = copyBtn.dataset.defaultLabel || 'Copy';
+      const labelEl = copyBtn.querySelector('.code-action-label');
+      const defaultLabel = copyBtn.dataset.defaultLabel || labelEl?.textContent || 'Copy';
       copyBtn.dataset.defaultLabel = defaultLabel;
+      const prevTimer = copyTimers.get(copyBtn);
+      if (prevTimer) window.clearTimeout(prevTimer);
       try {
         await navigator.clipboard.writeText(codeEl.textContent || '');
-        copyBtn.textContent = 'Copied';
-        window.setTimeout(() => {
-          copyBtn.textContent = defaultLabel;
+        copyBtn.dataset.state = 'copied';
+        if (labelEl) labelEl.textContent = 'Copied';
+        const timer = window.setTimeout(() => {
+          delete copyBtn.dataset.state;
+          if (labelEl) labelEl.textContent = defaultLabel;
+          copyTimers.delete(copyBtn);
         }, 1200);
+        copyTimers.set(copyBtn, timer);
       } catch {
-        copyBtn.textContent = 'Copy failed';
-        window.setTimeout(() => {
-          copyBtn.textContent = defaultLabel;
+        copyBtn.dataset.state = 'failed';
+        if (labelEl) labelEl.textContent = 'Copy failed';
+        const timer = window.setTimeout(() => {
+          delete copyBtn.dataset.state;
+          if (labelEl) labelEl.textContent = defaultLabel;
+          copyTimers.delete(copyBtn);
         }, 1500);
+        copyTimers.set(copyBtn, timer);
       }
     }
   });

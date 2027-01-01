@@ -1,5 +1,6 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import CodeBlock from '../../components/CodeBlock.astro';
 import CompareNav from '../../components/CompareNav.astro';
 import { loadBenchmarkResults } from '../../lib/action-meta';
 import { REPO_URL, withBase } from '../../lib/paths';
@@ -7,6 +8,11 @@ import '../../styles/docs.css';
 
 const results = loadBenchmarkResults();
 const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
+const reproduceCmd = `site/benchmarks/scripts/install-postgres.sh
+site/benchmarks/scripts/install-tools.sh
+site/benchmarks/scripts/pg-cluster.sh start all
+python3 site/benchmarks/scripts/run-benchmarks.py 15 18 19
+site/benchmarks/scripts/pg-cluster.sh stop all`;
 ---
 
 <BaseLayout
@@ -29,10 +35,19 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
 
     {results && (
       <>
-        <p class="mono bench-meta">
-          Generated {results.generated_at} · {results.corpus_total_cases} unique SQL cases · PG{' '}
-          {results.by_pg_version.map((r) => r.pg_version).join(' / ')}
-        </p>
+        <div class="bench-meta-row">
+          <p class="mono bench-meta">
+            Generated {results.generated_at} · {results.corpus_total_cases} unique SQL cases · PG{' '}
+            {results.by_pg_version.map((r) => r.pg_version).join(' / ')}
+          </p>
+          <nav class="bench-jump" aria-label="Jump to PostgreSQL version">
+            {results.by_pg_version.map((run) => (
+              <a class="bench-jump-pill mono" href={`#pg-${run.pg_major}`}>
+                PG {run.pg_major}
+              </a>
+            ))}
+          </nav>
+        </div>
         <p class="bench-legend">
           <strong>P (Precision)</strong> = share of flagged cases that were actually unsafe (fewer
           false positives); <strong>R (Recall)</strong> = share of evaluated unsafe cases caught
@@ -40,7 +55,12 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
           <strong>Err</strong> = parse or execution errors; <strong>Wall</strong> = total runtime.
         </p>
         <details class="bench-explainer">
-          <summary>How to read these scores (P, R, F1, Err, Block vs Any)</summary>
+          <summary>
+            <svg class="bench-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+            <span>How to read these scores (P, R, F1, Err, Block vs Any)</span>
+          </summary>
           <div class="bench-explainer-body">
             <p>
               Every SQL file in the 300-case corpus is labeled ahead of time as either{' '}
@@ -80,32 +100,32 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
         </details>
 
         {results.by_pg_version.map((run) => (
-          <section class="bench-section">
+          <section id={`pg-${run.pg_major}`} class="bench-section">
             <h2>
               PostgreSQL {run.pg_major}{' '}
               <span class="mono bench-submeta">
                 ({run.pg_version} · {run.total_cases} cases: {run.unsafe_cases} unsafe, {run.safe_cases} safe · safe-migrate sync {run.sync_ms.toFixed(1)}ms)
               </span>
             </h2>
-            <div class="data-table-wrap">
+            <div class="data-table-wrap" tabindex="0" role="region" aria-label={`PostgreSQL ${run.pg_major} benchmark results`}>
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Tool</th>
-                    <th>Class</th>
-                    <th title="Cases where the tool errored or failed to parse/execute">Err</th>
-                    <th title="Precision under the default blocking CI gate: TP / (TP + FP)">Block P</th>
-                    <th title="Recall under the default blocking CI gate: TP / (TP + FN)">Block R</th>
-                    <th title="Harmonic mean of Block Precision and Block Recall">Block F1</th>
-                    <th title="Precision when warnings and advisories also count as findings">Any P</th>
-                    <th title="Recall when warnings and advisories also count as findings">Any R</th>
-                    <th title="Harmonic mean of Any Precision and Any Recall">Any F1</th>
-                    <th title="Total wall-clock runtime across the corpus">Wall</th>
+                    <th scope="col">Tool</th>
+                    <th scope="col">Class</th>
+                    <th scope="col" class="num" title="Cases where the tool errored or failed to parse/execute">Err</th>
+                    <th scope="col" class="num" title="Precision under the default blocking CI gate: TP / (TP + FP)">Block P</th>
+                    <th scope="col" class="num" title="Recall under the default blocking CI gate: TP / (TP + FN)">Block R</th>
+                    <th scope="col" class="num" title="Harmonic mean of Block Precision and Block Recall">Block F1</th>
+                    <th scope="col" class="num" title="Precision when warnings and advisories also count as findings">Any P</th>
+                    <th scope="col" class="num" title="Recall when warnings and advisories also count as findings">Any R</th>
+                    <th scope="col" class="num" title="Harmonic mean of Any Precision and Any Recall">Any F1</th>
+                    <th scope="col" class="num" title="Total wall-clock runtime across the corpus">Wall</th>
                   </tr>
                 </thead>
                 <tbody>
                   {run.tools.map((row) => (
-                    <tr>
+                    <tr class={row.tool === 'safe-migrate (cached)' ? 'row-highlight' : undefined}>
                       <td>
                         <strong>{row.tool}</strong>{' '}
                         <span class="mono bench-tool-ver">
@@ -113,14 +133,14 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
                         </span>
                       </td>
                       <td class="mono bench-class">{row.guarantee_class}</td>
-                      <td class="mono">{row.errors}</td>
-                      <td class="mono">{row.precision_pct.toFixed(1)}%</td>
-                      <td class="mono">{row.recall_pct.toFixed(1)}%</td>
-                      <td class="mono"><strong>{row.f1_pct.toFixed(1)}%</strong></td>
-                      <td class="mono">{row.any_finding.precision_pct.toFixed(1)}%</td>
-                      <td class="mono">{row.any_finding.recall_pct.toFixed(1)}%</td>
-                      <td class="mono"><strong>{row.any_finding.f1_pct.toFixed(1)}%</strong></td>
-                      <td class="mono">{row.wall_seconds.toFixed(1)}s</td>
+                      <td class="mono num">{row.errors}</td>
+                      <td class="mono num">{row.precision_pct.toFixed(1)}%</td>
+                      <td class="mono num">{row.recall_pct.toFixed(1)}%</td>
+                      <td class="mono num"><strong>{row.f1_pct.toFixed(1)}%</strong></td>
+                      <td class="mono num">{row.any_finding.precision_pct.toFixed(1)}%</td>
+                      <td class="mono num">{row.any_finding.recall_pct.toFixed(1)}%</td>
+                      <td class="mono num"><strong>{row.any_finding.f1_pct.toFixed(1)}%</strong></td>
+                      <td class="mono num">{row.wall_seconds.toFixed(1)}s</td>
                     </tr>
                   ))}
                 </tbody>
@@ -206,6 +226,10 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
 
     <h2>Reproduce Anywhere</h2>
     <p>
+      Run the full PostgreSQL 15, 18, and 19 benchmark suite from the repository root:
+    </p>
+    <CodeBlock code={reproduceCmd} lang="bash" label="Run benchmarks locally" />
+    <p>
       Every file used to generate the tables above is committed in the repository:
     </p>
     <ul>
@@ -236,10 +260,10 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
       </li>
     </ul>
 
-    <p>
+    <nav class="vs-next" aria-label="Related pages">
       See also the qualitative <a href={withBase('/compare/')}>tool comparison</a> or browse all{' '}
       <a href={withBase('/rules/')}>81 rules</a>.
-    </p>
+    </nav>
   </article>
 </BaseLayout>
 
@@ -258,11 +282,75 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
     padding: 10px 14px;
   }
 
+  .bench-meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    margin: 0 0 14px;
+  }
+
+  .bench-meta-row .bench-meta {
+    margin: 0;
+  }
+
+  .bench-jump {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .bench-jump-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    background: var(--surface-2);
+    border: 1px solid var(--border-control);
+    color: var(--text-secondary);
+    text-decoration: none;
+    transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+  }
+
+  .bench-jump-pill:hover {
+    border-color: var(--accent);
+    color: var(--text-primary);
+    background: var(--surface-hover);
+    text-decoration: none;
+  }
+
   .bench-explainer summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    list-style: none;
     cursor: pointer;
     font-size: 0.88rem;
     font-weight: 500;
     color: var(--text-primary);
+    transition: color 120ms ease;
+  }
+
+  .bench-explainer summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .bench-explainer summary:hover {
+    color: var(--accent);
+  }
+
+  .bench-chevron {
+    flex-shrink: 0;
+    color: var(--text-muted);
+    transition: transform 140ms ease, color 140ms ease;
+  }
+
+  .bench-explainer[open] .bench-chevron {
+    transform: rotate(90deg);
+    color: var(--accent);
   }
 
   .bench-explainer-body {

@@ -499,6 +499,8 @@ button.control-btn.mobile-nav-btn {
 
 .mobile-nav-list a {
   display: flex;
+  gap: 6px;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
   align-items: center;
   min-height: 44px;
   padding: 0 12px;
@@ -588,5 +590,103 @@ button.control-btn.mobile-nav-btn {
 
   .container {
     padding: 0 16px;
+  }
+}
+
+/* Unified header & drawer icon buttons */
+.control-btn svg,
+.btn svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.icon-btn {
+  padding: 0;
+  width: 36px;
+  height: 36px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ext-icon {
+  opacity: 0.72;
+  flex-shrink: 0;
+}
+
+/* Pure-CSS dark/light icon swap (zero FOUC) */
+.theme-toggle-btn .icon-moon {
+  display: none;
+}
+
+[data-theme='light'] .theme-toggle-btn .icon-sun {
+  display: none;
+}
+
+[data-theme='light'] .theme-toggle-btn .icon-moon {
+  display: block;
+}
+
+/* CodeBlock action buttons with inline SVG feedback */
+.code-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.code-action-btn .code-icon-check {
+  display: none;
+}
+
+.code-action-btn[data-state='copied'] {
+  color: var(--status-safe);
+  border-color: var(--sage-safe);
+}
+
+.code-action-btn[data-state='copied'] .code-icon-copy {
+  display: none;
+}
+
+.code-action-btn[data-state='copied'] .code-icon-check {
+  display: block;
+}
+
+.code-action-btn[data-state='failed'] {
+  color: var(--status-halt);
+  border-color: var(--oxide-halt);
+}
+
+.code-action-btn[aria-pressed='true'] {
+  color: var(--ink-well);
+  border-color: var(--accent);
+}
+
+@media (max-width: 520px) {
+  .header-actions {
+    gap: 6px;
+  }
+
+  .control-btn--search {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+@media (pointer: coarse) {
+  .icon-btn,
+  .control-btn--search {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

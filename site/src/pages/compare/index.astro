@@ -36,34 +36,34 @@ const latestRun = results?.by_pg_version.at(-1);
           tables, views, triggers, RLS, logical replication) under default CI blocking gates
           (<strong>Block</strong>) and warnings-included (<strong>Any</strong>).
         </p>
-        <div class="data-table-wrap">
+        <div class="data-table-wrap" tabindex="0" role="region" aria-label="Benchmark summary table">
           <table class="data-table">
             <thead>
               <tr>
-                <th>Tool</th>
-                <th>Class</th>
-                <th title="Cases where the tool errored or failed to parse/execute">Err</th>
-                <th title="Precision under the default blocking CI gate: TP / (TP + FP)">Block P</th>
-                <th title="Recall under the default blocking CI gate: TP / (TP + FN)">Block R</th>
-                <th title="Harmonic mean of Block Precision and Block Recall">Block F1</th>
-                <th title="F1 score when warnings and advisories also count as findings">Any F1</th>
-                <th title="Total wall-clock runtime across the corpus">Wall</th>
+                <th scope="col">Tool</th>
+                <th scope="col">Class</th>
+                <th scope="col" class="num" title="Cases where the tool errored or failed to parse/execute">Err</th>
+                <th scope="col" class="num" title="Precision under the default blocking CI gate: TP / (TP + FP)">Block P</th>
+                <th scope="col" class="num" title="Recall under the default blocking CI gate: TP / (TP + FN)">Block R</th>
+                <th scope="col" class="num" title="Harmonic mean of Block Precision and Block Recall">Block F1</th>
+                <th scope="col" class="num" title="F1 score when warnings and advisories also count as findings">Any F1</th>
+                <th scope="col" class="num" title="Total wall-clock runtime across the corpus">Wall</th>
               </tr>
             </thead>
             <tbody>
               {latestRun.tools.map((row) => (
-                <tr>
+                <tr class={row.tool === 'safe-migrate (cached)' ? 'row-highlight' : undefined}>
                   <td>
                     <strong>{row.tool}</strong>{' '}
                     <span class="mono compare-ver">{row.version}</span>
                   </td>
                   <td class="mono compare-class">{row.guarantee_class}</td>
-                  <td class="mono">{row.errors}</td>
-                  <td class="mono">{row.precision_pct.toFixed(1)}%</td>
-                  <td class="mono">{row.recall_pct.toFixed(1)}%</td>
-                  <td class="mono"><strong>{row.f1_pct.toFixed(1)}%</strong></td>
-                  <td class="mono">{row.any_finding.f1_pct.toFixed(1)}%</td>
-                  <td class="mono">{row.wall_seconds.toFixed(1)}s</td>
+                  <td class="mono num">{row.errors}</td>
+                  <td class="mono num">{row.precision_pct.toFixed(1)}%</td>
+                  <td class="mono num">{row.recall_pct.toFixed(1)}%</td>
+                  <td class="mono num"><strong>{row.f1_pct.toFixed(1)}%</strong></td>
+                  <td class="mono num">{row.any_finding.f1_pct.toFixed(1)}%</td>
+                  <td class="mono num">{row.wall_seconds.toFixed(1)}s</td>
                 </tr>
               ))}
             </tbody>
@@ -85,25 +85,25 @@ const latestRun = results?.by_pg_version.at(-1);
       Each page includes head-to-head PG 15, 18, and 19 benchmark scores alongside feature
       trade-offs (checked against releases as of December 2026):
     </p>
-    <div class="docs-subnav" role="group" aria-label="Tool-by-tool comparisons">
-      <a href={withBase('/vs/squawk/')}>safe-migrate vs Squawk</a>
-      <a href={withBase('/vs/eugene/')}>safe-migrate vs Eugene</a>
-      <a href={withBase('/vs/pgfence/')}>safe-migrate vs pgfence</a>
-      <a href={withBase('/vs/migrationpilot/')}>safe-migrate vs MigrationPilot</a>
-      <a href={withBase('/vs/atlas/')}>safe-migrate vs Atlas</a>
+    <div class="compare-links" role="group" aria-label="Tool-by-tool comparisons">
+      <a href={withBase('/vs/squawk/')}><span>safe-migrate vs Squawk</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg></a>
+      <a href={withBase('/vs/eugene/')}><span>safe-migrate vs Eugene</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg></a>
+      <a href={withBase('/vs/pgfence/')}><span>safe-migrate vs pgfence</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg></a>
+      <a href={withBase('/vs/migrationpilot/')}><span>safe-migrate vs MigrationPilot</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg></a>
+      <a href={withBase('/vs/atlas/')}><span>safe-migrate vs Atlas</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg></a>
     </div>
 
     <h2>Capability matrix</h2>
-    <div class="data-table-wrap">
+    <div class="data-table-wrap" tabindex="0" role="region" aria-label="Capability comparison matrix">
       <table class="data-table">
         <thead>
           <tr>
-            <th>Capability</th>
-            <th>safe-migrate</th>
-            <th>Squawk</th>
-            <th>Eugene</th>
-            <th>pgfence</th>
-            <th>MigrationPilot</th>
+            <th scope="col">Capability</th>
+            <th scope="col">safe-migrate</th>
+            <th scope="col">Squawk</th>
+            <th scope="col">Eugene</th>
+            <th scope="col">pgfence</th>
+            <th scope="col">MigrationPilot</th>
           </tr>
         </thead>
         <tbody>
@@ -209,5 +209,45 @@ const latestRun = results?.by_pg_version.at(-1);
     font-size: 0.9rem;
     color: var(--text-muted);
     margin-top: 8px;
+  }
+
+  .compare-links {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+    gap: 10px;
+    margin: 14px 0 28px;
+  }
+
+  .compare-links a {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 11px 14px;
+    border-radius: var(--radius-md);
+    background: var(--surface-1);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    text-decoration: none;
+    font-size: 0.9rem;
+    font-weight: 500;
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+
+  .compare-links a svg {
+    color: var(--text-muted);
+    flex-shrink: 0;
+    transition: transform 120ms ease, color 120ms ease;
+  }
+
+  .compare-links a:hover {
+    border-color: var(--accent);
+    background: var(--surface-2);
+    text-decoration: none;
+  }
+
+  .compare-links a:hover svg {
+    color: var(--accent);
+    transform: translateX(2px);
   }
 </style>

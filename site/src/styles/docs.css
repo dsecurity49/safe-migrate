@@ -48,6 +48,7 @@
 }
 
 .docs-subnav a {
+  transition: color 120ms ease, border-color 120ms ease;
   font-size: 0.86rem;
   font-weight: 500;
   color: var(--text-secondary);
@@ -218,9 +219,8 @@
 
 @media (max-width: 640px) {
   .docs-subnav {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
+    flex-wrap: wrap;
+    gap: 2px 14px;
   }
 }
 
@@ -237,6 +237,7 @@
 
 .bench-section {
   margin-top: 2rem;
+  scroll-margin-top: calc(var(--header-docs-h) + 16px);
 }
 
 .bench-submeta {
@@ -252,4 +253,112 @@
 
 .bench-class {
   font-size: 0.82em;
+}
+
+/* Inline code pill inside docs prose */
+.docs-page :not(pre) > code {
+  font-size: 0.85em;
+  padding: 1px 5px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+}
+
+/* Table scannability: right-aligned tabular numbers, nowrap headers, row highlight & hover */
+.data-table-wrap {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+.data-table th {
+  white-space: nowrap;
+}
+
+.data-table th.num,
+.data-table td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.data-table tbody tr:hover td {
+  background: var(--surface-hover);
+}
+
+.data-table tr.row-highlight td {
+  background: color-mix(in oklch, var(--accent) 8%, transparent);
+}
+
+.data-table tr.row-highlight td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.data-table tr.row-highlight:hover td {
+  background: color-mix(in oklch, var(--accent) 12%, transparent);
+}
+
+/* Shared previous / next pager for guides and rules */
+.doc-pager {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 36px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.doc-pager-link {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 14px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  text-decoration: none;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.doc-pager-link:hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+  text-decoration: none;
+}
+
+.doc-pager-link--next {
+  text-align: right;
+  grid-column: 2;
+}
+
+.doc-pager-dir {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.doc-pager-title {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.vs-next {
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 640px) {
+  .doc-pager {
+    grid-template-columns: 1fr;
+  }
+
+  .doc-pager-link--next {
+    grid-column: 1;
+    text-align: left;
+  }
 }

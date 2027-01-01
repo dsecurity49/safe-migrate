@@ -28,13 +28,31 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
 
     <section class="filter-bar" aria-label="Filter rules">
       <div class="filter-top">
-        <input
-          id="rule-filter-input"
-          type="search"
-          placeholder="Filter by rule ID, title, or impact..."
-          autocomplete="off"
-          aria-label="Filter rules by ID, title, or impact"
-        />
+        <div class="filter-search-wrap">
+          <svg class="filter-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input
+            id="rule-filter-input"
+            type="text"
+            placeholder="Filter by rule ID, title, or impact..."
+            autocomplete="off"
+            aria-label="Filter rules by ID, title, or impact"
+          />
+          <button
+            type="button"
+            id="clear-search-btn"
+            class="filter-clear-btn"
+            aria-label="Clear search filter"
+            hidden
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18" />
+              <path d="m6 6 12 12" />
+            </svg>
+          </button>
+        </div>
         <div class="filter-selects">
           <select id="tier-filter" aria-label="Filter by severity tier">
             <option value="all">All tiers</option>
@@ -96,6 +114,11 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
         );
       })}
     </ul>
+
+    <div id="rules-empty-state" class="rules-empty" hidden>
+      <p>No rules match the current filters.</p>
+      <button type="button" id="reset-filters-btn" class="control-btn">Reset all filters</button>
+    </div>
 
     <section id="secondary-findings" class="secondary-section">
       <h2>Secondary Finding IDs ({counts.secondary})</h2>
@@ -181,16 +204,56 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
     gap: 10px;
   }
 
-  .filter-top input {
+  .filter-search-wrap {
+    position: relative;
     flex: 1 1 260px;
+    display: flex;
+    align-items: center;
+  }
+
+  .filter-search-icon {
+    position: absolute;
+    left: 11px;
+    color: var(--text-muted);
+    pointer-events: none;
+  }
+
+  .filter-search-wrap input {
+    width: 100%;
     min-height: 40px;
-    padding: 8px 12px;
+    padding: 8px 34px 8px 34px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-control);
     background: var(--surface-2);
     color: var(--text-primary);
     font-family: var(--font-sans);
     font-size: 0.92rem;
+  }
+
+  .filter-clear-btn {
+    position: absolute;
+    right: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: color 120ms ease, background-color 120ms ease;
+  }
+
+  .filter-clear-btn:hover {
+    color: var(--text-primary);
+    background: var(--surface-hover);
+  }
+
+  .filter-clear-btn[hidden] {
+    display: none;
   }
 
   .filter-selects {
@@ -226,7 +289,7 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
     border-radius: 999px;
     padding: 5px 12px;
     cursor: pointer;
-    transition: none;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
   }
 
   .pill:hover {
@@ -275,6 +338,41 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
     border-radius: var(--radius-md);
     color: var(--text-primary);
     text-decoration: none;
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+
+  .rules-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 36px 20px;
+    text-align: center;
+    background: var(--surface-1);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    color: var(--text-secondary);
+  }
+
+  .rules-empty p {
+    margin: 0;
+  }
+
+  .rules-empty[hidden] {
+    display: none;
+  }
+
+  @media (pointer: coarse) {
+    .pill {
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .filter-clear-btn {
+      width: 38px;
+      height: 38px;
+    }
   }
 
   .rule-link:hover {
@@ -385,6 +483,9 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
   const pills = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-category].pill'));
   const items = Array.from(document.querySelectorAll<HTMLLIElement>('[data-rule-item]'));
   const countEl = document.getElementById('rule-filter-count');
+  const clearBtn = document.getElementById('clear-search-btn') as HTMLButtonElement | null;
+  const emptyState = document.getElementById('rules-empty-state') as HTMLElement | null;
+  const resetBtn = document.getElementById('reset-filters-btn') as HTMLButtonElement | null;
 
   let activeCategory = 'all';
 
@@ -428,10 +529,16 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
       if (visible) shown += 1;
     }
 
+    if (clearBtn) {
+      clearBtn.hidden = !input?.value;
+    }
+    if (emptyState) {
+      emptyState.hidden = shown > 0;
+    }
     if (countEl) {
       countEl.textContent =
         shown === 0
-          ? 'No rules match the current filters. Try clearing your search or selecting All categories.'
+          ? 'Showing 0 of ' + items.length + ' primary rules'
           : `Showing ${shown} of ${items.length} primary rules`;
     }
 
@@ -453,6 +560,32 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
   applyFilters();
 
   input?.addEventListener('input', applyFilters);
+  input?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && input.value) {
+      e.preventDefault();
+      input.value = '';
+      applyFilters();
+    }
+  });
+  clearBtn?.addEventListener('click', () => {
+    if (input) {
+      input.value = '';
+      input.focus();
+    }
+    applyFilters();
+  });
+  resetBtn?.addEventListener('click', () => {
+    if (input) input.value = '';
+    if (tierSelect) tierSelect.value = 'all';
+    if (defaultSelect) defaultSelect.value = 'all';
+    activeCategory = 'all';
+    for (const p of pills) {
+      const active = p.dataset.category === 'all';
+      p.classList.toggle('is-active', active);
+      p.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    applyFilters();
+  });
   tierSelect?.addEventListener('change', applyFilters);
   defaultSelect?.addEventListener('change', applyFilters);
 

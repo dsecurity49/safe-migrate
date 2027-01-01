@@ -12,6 +12,10 @@ const pagefindBase = withBase('/');
 >
   <div class="search-shell">
     <div class="search-input-row">
+      <svg class="search-input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7" />
+        <path d="m20 20-3.5-3.5" />
+      </svg>
       <input
         id="search-input"
         type="search"
@@ -24,8 +28,11 @@ const pagefindBase = withBase('/');
         spellcheck="false"
         aria-label="Search safe-migrate documentation"
       />
-      <button type="button" id="search-close" class="control-btn" aria-label="Close search">
-        Esc
+      <button type="button" id="search-close" class="control-btn icon-btn" aria-label="Close search" title="Close search (Esc)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 6 6 18" />
+          <path d="m6 6 12 12" />
+        </svg>
       </button>
     </div>
     <div id="search-status" class="search-status" aria-live="polite">
@@ -64,6 +71,11 @@ const pagefindBase = withBase('/');
     padding: 12px;
     border-bottom: 1px solid var(--border-subtle);
     background: var(--surface-2);
+  }
+
+  .search-input-icon {
+    flex-shrink: 0;
+    color: var(--text-muted);
   }
 
   .search-input-row input {

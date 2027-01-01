@@ -3,6 +3,7 @@ import CodeBlock from '../../components/CodeBlock.astro';
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import { REPO_URL, withBase } from '../../lib/paths';
 import { type PrimaryRule, buildPrComment, rulesCatalog, tierMeta } from '../../lib/rules';
+import '../../styles/docs.css';
 
 export function getStaticPaths() {
   return rulesCatalog.rules.map((rule) => ({
@@ -19,6 +20,12 @@ const { rule } = Astro.props;
 const tier = tierMeta(rule.default_tier);
 const prComment = buildPrComment(rule);
 const playgroundHref = withBase(`/playground/?rule=${encodeURIComponent(rule.id)}&preset=rules_catalog`);
+const currentIdx = rulesCatalog.rules.findIndex((r) => r.id === rule.id);
+const prevRule = currentIdx > 0 ? rulesCatalog.rules[currentIdx - 1] : null;
+const nextRule =
+  currentIdx >= 0 && currentIdx < rulesCatalog.rules.length - 1
+    ? rulesCatalog.rules[currentIdx + 1]
+    : null;
 const related = rulesCatalog.rules
   .filter((other) => other.category_slug === rule.category_slug && other.id !== rule.id)
   .slice(0, 6);
@@ -38,6 +45,10 @@ const fixtureBaseUrl = rule.fixture_dir
     <nav class="breadcrumb mono" aria-label="Breadcrumb">
       <a href={withBase('/rules/')}>Rules</a>
       <span aria-hidden="true">/</span>
+      <a href={withBase(`/rules/?category=${encodeURIComponent(rule.category_slug)}`)}>
+        {rule.category_label}
+      </a>
+      <span aria-hidden="true">/</span>
       <span>{rule.id}</span>
     </nav>
 
@@ -55,22 +66,30 @@ const fixtureBaseUrl = rule.fixture_dir
     <p class="thesis">{rule.overview}</p>
 
     <div class="action-bar">
-      <a class="btn btn-primary" href={playgroundHref}>Open in Playground →</a>
+      <a class="btn btn-primary" href={playgroundHref}>
+        <span>Open in Playground</span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 12h14" />
+          <path d="m12 5 7 7-7 7" />
+        </svg>
+      </a>
       <button
         type="button"
-        class="control-btn"
+        class="control-btn code-action-btn"
         data-copy-payload={rule.safe_sql}
         data-copy-label="Copy fix SQL"
       >
-        Copy fix SQL
+        <svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg><svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+        <span class="code-action-label">Copy fix SQL</span>
       </button>
       <button
         type="button"
-        class="control-btn"
+        class="control-btn code-action-btn"
         data-copy-payload={prComment}
         data-copy-label="Copy PR Comment"
       >
-        Copy PR Comment
+        <svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg><svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+        <span class="code-action-label">Copy PR Comment</span>
       </button>
     </div>
 
@@ -167,6 +186,23 @@ const fixtureBaseUrl = rule.fixture_dir
           })}
         </ul>
       </section>
+    )}
+
+    {(prevRule || nextRule) && (
+      <nav class="doc-pager" aria-label="Rule navigation">
+        {prevRule ? (
+          <a class="doc-pager-link" href={withBase(`/rules/${prevRule.id}/`)}>
+            <span class="doc-pager-dir mono">Previous</span>
+            <span class="doc-pager-title mono">{prevRule.id}</span>
+          </a>
+        ) : null}
+        {nextRule && (
+          <a class="doc-pager-link doc-pager-link--next" href={withBase(`/rules/${nextRule.id}/`)}>
+            <span class="doc-pager-dir mono">Next</span>
+            <span class="doc-pager-title mono">{nextRule.id}</span>
+          </a>
+        )}
+      </nav>
     )}
   </article>
 </BaseLayout>
@@ -289,7 +325,7 @@ const fixtureBaseUrl = rule.fixture_dir
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
     gap: 8px;
   }
 
@@ -321,23 +357,54 @@ const fixtureBaseUrl = rule.fixture_dir
       grid-template-columns: 1fr;
     }
   }
+
+  @media (max-width: 640px) {
+    .action-bar {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
 </style>
 
 <script>
+  const copyTimers = new WeakMap<HTMLButtonElement, number>();
+
   document.addEventListener('click', async (event) => {
     const target = event.target as HTMLElement | null;
     const btn = target?.closest<HTMLButtonElement>('[data-copy-payload]');
     if (!btn) return;
     const payload = btn.dataset.copyPayload || '';
-    const originalLabel = btn.dataset.copyLabel || btn.textContent || 'Copy';
+    const originalLabel = btn.dataset.copyLabel || 'Copy';
+    const labelEl = btn.querySelector('.code-action-label');
+    const prev = copyTimers.get(btn);
+    if (prev) window.clearTimeout(prev);
+
+    const setLabel = (val: string) => {
+      if (labelEl) labelEl.textContent = val;
+      else btn.textContent = val;
+    };
+
     try {
       await navigator.clipboard.writeText(payload);
-      btn.textContent = 'Copied';
-      window.setTimeout(() => {
-        btn.textContent = originalLabel;
-      }, 1200);
+      btn.dataset.state = 'copied';
+      setLabel('Copied');
+      copyTimers.set(
+        btn,
+        window.setTimeout(() => {
+          delete btn.dataset.state;
+          setLabel(originalLabel);
+        }, 1400)
+      );
     } catch {
-      btn.textContent = 'Copy failed';
+      btn.dataset.state = 'failed';
+      setLabel('Copy failed');
+      copyTimers.set(
+        btn,
+        window.setTimeout(() => {
+          delete btn.dataset.state;
+          setLabel(originalLabel);
+        }, 1500)
+      );
     }
   });
 </script>

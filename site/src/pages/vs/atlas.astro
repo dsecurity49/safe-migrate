@@ -26,7 +26,7 @@ import '../../styles/docs.css';
     </p>
 
     <section class="panel-card atlas-bench-note">
-      <h3>Why Atlas is not in the 300-case SQL linter table</h3>
+      <h2>Why Atlas is not in the 300-case SQL linter table</h2>
       <p class="atlas-bench-note-body">
         Our <a href={withBase('/benchmarks/')}>open 300-case benchmark</a> evaluates standalone
         PostgreSQL SQL-file linters (<code>safe-migrate</code>, Squawk, Eugene, pgfence, and
@@ -38,7 +38,7 @@ import '../../styles/docs.css';
 
     <div class="two-col">
       <section class="panel-card">
-        <h3>Pick safe-migrate if</h3>
+        <h2>Pick safe-migrate if</h2>
         <ul>
           <li>You want a single static Rust binary with no Docker dev-database containers in CI.</li>
           <li>You want checks against real production table sizes, indexes, views, triggers, RLS, and replication state without giving PR jobs database credentials.</li>
@@ -47,7 +47,7 @@ import '../../styles/docs.css';
       </section>
 
       <section class="panel-card">
-        <h3>Pick Atlas if</h3>
+        <h2>Pick Atlas if</h2>
         <ul>
           <li>You want declarative schema-as-code diff generation across PostgreSQL, MySQL, SQLite, and SQL Server.</li>
           <li>You want an integrated migration runner, schema registry, and managed cloud workflow.</li>
@@ -56,11 +56,11 @@ import '../../styles/docs.css';
       </section>
     </div>
 
-    <p>
+    <nav class="vs-next" aria-label="Related pages">
       Next: <a href={withBase('/benchmarks/')}>Full 300-case benchmarks</a>,{' '}
       <a href={withBase('/guides/ci-setup/')}>CI Setup guide</a>, or{' '}
       <a href={withBase('/rules/')}>browse all 81 rules</a>.
-    </p>
+    </nav>
   </article>
 </BaseLayout>
 

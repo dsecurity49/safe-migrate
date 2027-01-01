@@ -75,10 +75,24 @@ const bootstrapPayload = JSON.stringify({
       </div>
       <div class="pg-top-actions">
         <label class="control-btn pg-upload-label">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" />
+            <line x1="12" y1="3" x2="12" y2="15" />
+          </svg>
           <span>Load .sql</span>
           <input id="pg-file-input" class="pg-file-input" type="file" accept=".sql,.txt,text/plain" />
         </label>
-        <button type="button" id="pg-share-btn" class="control-btn">Share URL</button>
+        <button type="button" id="pg-share-btn" class="control-btn code-action-btn">
+          <svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+          </svg>
+          <svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="20 6 9 17 4 12" />
+          </svg>
+          <span class="code-action-label">Share URL</span>
+        </button>
         <a
           id="pg-issue-link"
           class="control-btn"
@@ -86,7 +100,11 @@ const bootstrapPayload = JSON.stringify({
           target="_blank"
           rel="noopener noreferrer"
         >
-          Report issue
+          <span>Report issue</span>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7 17 17 7" />
+            <path d="M8 7h9v9" />
+          </svg>
         </a>
       </div>
     </div>
@@ -118,7 +136,7 @@ const bootstrapPayload = JSON.stringify({
         </select>
       </label>
 
-      <span id="pg-status-line" class="mono pg-status">Loading WASM analyzer...</span>
+      <span id="pg-status-line" class="mono pg-status" role="status" aria-live="polite">Loading WASM analyzer...</span>
     </div>
 
     <div class="pg-split">
@@ -126,7 +144,13 @@ const bootstrapPayload = JSON.stringify({
         <div id="pg-drop-zone" class="pg-editor-wrap">
           <div class="pg-pane-bar">
             <span class="mono pg-pane-title">SQL input (drag &amp; drop .sql supported)</span>
-            <span class="mono pg-pane-hint">0 bytes uploaded</span>
+            <span class="mono pg-pane-hint">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+              <span>0 bytes uploaded</span>
+            </span>
           </div>
           <div id="cm-editor-host"></div>
         </div>
@@ -145,8 +169,8 @@ const bootstrapPayload = JSON.stringify({
         <div class="pg-cli-strip">
           <code id="pg-cli-cmd" class="mono pg-cli-code">safe-migrate lint -f migration.sql --cache .safe-migrate.cache</code>
           <div class="pg-cli-actions">
-            <button type="button" id="pg-copy-cli" class="control-btn">Copy CLI</button>
-            <button type="button" id="pg-copy-toml" class="control-btn">Copy toml</button>
+            <button type="button" id="pg-copy-cli" class="control-btn code-action-btn"><svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg><svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg><span class="code-action-label">Copy CLI</span></button>
+            <button type="button" id="pg-copy-toml" class="control-btn code-action-btn"><svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg><svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg><span class="code-action-label">Copy toml</span></button>
           </div>
         </div>
       </div>
@@ -164,7 +188,8 @@ const bootstrapPayload = JSON.stringify({
               tabindex="0"
               data-pg-tab="verdict"
             >
-              Verdict &amp; Recipe
+              <span>Verdict &amp; Recipe</span>
+              <span id="pg-count-verdict" class="mono pg-tab-count" hidden></span>
             </button>
             <button
               type="button"
@@ -200,7 +225,8 @@ const bootstrapPayload = JSON.stringify({
               tabindex="-1"
               data-pg-tab="not-evaluated"
             >
-              Checks not evaluated
+              <span>Checks not evaluated</span>
+              <span id="pg-count-noteval" class="mono pg-tab-count" hidden></span>
             </button>
           </div>
         </div>
@@ -216,7 +242,7 @@ const bootstrapPayload = JSON.stringify({
 
         <div class="pg-output-footer">
           <span class="mono pg-output-footer-hint">Markdown ready for GitHub PR comments</span>
-          <button type="button" id="pg-copy-pr" class="control-btn">Copy PR Comment</button>
+          <button type="button" id="pg-copy-pr" class="control-btn code-action-btn" disabled><svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg><svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg><span class="code-action-label">Copy PR Comment</span></button>
         </div>
       </div>
     </div>
@@ -327,6 +353,14 @@ const bootstrapPayload = JSON.stringify({
     align-self: center;
   }
 
+  .pg-status.is-ready {
+    color: var(--status-safe);
+  }
+
+  .pg-status.is-error {
+    color: var(--status-halt);
+  }
+
   .pg-split {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -346,6 +380,12 @@ const bootstrapPayload = JSON.stringify({
     border-radius: var(--radius-md);
     overflow: hidden;
     background: var(--surface-1);
+    transition: border-color 120ms ease, box-shadow 120ms ease;
+  }
+
+  .pg-editor-wrap:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
   }
 
   .pg-editor-wrap.is-dragging {
@@ -370,6 +410,9 @@ const bootstrapPayload = JSON.stringify({
   }
 
   .pg-pane-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     color: var(--status-safe);
   }
 
@@ -404,7 +447,8 @@ const bootstrapPayload = JSON.stringify({
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 10px 12px;
+    min-height: 52px;
+    padding: 8px 12px;
     background: var(--surface-1);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
@@ -436,16 +480,18 @@ const bootstrapPayload = JSON.stringify({
     justify-content: space-between;
     gap: 8px;
     min-height: 44px;
-    padding: 6px 10px;
+    padding: 6px 12px;
     background: var(--surface-2);
     border-bottom: 1px solid var(--border-subtle);
   }
 
   .pg-output-footer {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
+    min-height: 52px;
     padding: 8px 12px;
     background: var(--surface-2);
     border-top: 1px solid var(--border-subtle);
@@ -463,6 +509,9 @@ const bootstrapPayload = JSON.stringify({
   }
 
   .pg-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     min-height: 36px;
     padding: 4px 10px;
     border-radius: var(--radius-sm);
@@ -472,6 +521,24 @@ const bootstrapPayload = JSON.stringify({
     font-size: 0.84rem;
     font-weight: 500;
     cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .pg-tab:hover {
+    color: var(--text-primary);
+    background: var(--surface-hover);
+  }
+
+  .pg-tab-count {
+    font-size: 0.72rem;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--surface-hover);
+    color: var(--text-secondary);
+  }
+
+  .pg-tab-count[hidden] {
+    display: none;
   }
 
   .pg-tab[aria-selected='true'] {
@@ -510,6 +577,13 @@ const bootstrapPayload = JSON.stringify({
     margin: 0;
     color: var(--text-muted);
     font-size: 0.9rem;
+  }
+
+  .pg-output-body :global(.pg-error-wrap) {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
   }
 
   .pg-output-body :global(.pg-error) {

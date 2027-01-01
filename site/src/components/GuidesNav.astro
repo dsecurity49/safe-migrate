@@ -1,7 +1,13 @@
 ---
 import { withBase } from '../lib/paths';
 
-const currentPath = Astro.url.pathname;
+interface Props {
+  variant?: 'nav' | 'pager';
+}
+
+const { variant = 'nav' } = Astro.props;
+const normalize = (p: string) => (p.endsWith('/') ? p : `${p}/`);
+const currentPath = normalize(Astro.url.pathname);
 
 const links = [
   { label: 'CI Setup', href: withBase('/guides/ci-setup/') },
@@ -10,12 +16,35 @@ const links = [
   { label: 'Configuration', href: withBase('/guides/configuration/') },
   { label: 'Security', href: withBase('/guides/security/') },
 ];
+
+const currentIdx = links.findIndex((item) => normalize(item.href) === currentPath);
+const prevLink = currentIdx > 0 ? links[currentIdx - 1] : null;
+const nextLink = currentIdx >= 0 && currentIdx < links.length - 1 ? links[currentIdx + 1] : null;
 ---
 
-<nav class="docs-subnav" aria-label="Guide sections">
-  {links.map((item) => (
-    <a href={item.href} aria-current={currentPath === item.href ? 'page' : undefined}>
-      {item.label}
-    </a>
-  ))}
-</nav>
+{variant === 'pager' ? (
+  (prevLink || nextLink) && (
+    <nav class="doc-pager" aria-label="Guide navigation">
+      {prevLink ? (
+        <a class="doc-pager-link" href={prevLink.href}>
+          <span class="doc-pager-dir mono">Previous guide</span>
+          <span class="doc-pager-title">{prevLink.label}</span>
+        </a>
+      ) : null}
+      {nextLink && (
+        <a class="doc-pager-link doc-pager-link--next" href={nextLink.href}>
+          <span class="doc-pager-dir mono">Next guide</span>
+          <span class="doc-pager-title">{nextLink.label}</span>
+        </a>
+      )}
+    </nav>
+  )
+) : (
+  <nav class="docs-subnav" aria-label="Guide sections">
+    {links.map((item) => (
+      <a href={item.href} aria-current={currentPath === normalize(item.href) ? 'page' : undefined}>
+        {item.label}
+      </a>
+    ))}
+  </nav>
+)}

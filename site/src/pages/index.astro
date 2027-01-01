@@ -22,7 +22,7 @@ interface HeroWorkbenchData {
         should_halt: boolean;
         exit_code: number;
         recommendation: string;
-        violations: Array<{ rule_id: string; tier: string; reason: string }>;
+        violations: Array<{ rule_id: string; tier: string; reason: string; line?: number | null }>;
         not_evaluated: Array<{ label: string; reason: string }>;
         markdown: string;
       }
@@ -64,6 +64,29 @@ const jsonLd = JSON.stringify({
 const defaultScenario = heroData.scenarios[0];
 const defaultRun = defaultScenario.runs.demo_10m;
 const prPreviewMarkdown = defaultRun.markdown;
+const defaultStopIdx = Math.max(
+  0,
+  heroData.stops.findIndex((s) => s.id === 'demo_10m')
+);
+const shortStopLabels: Record<string, string> = {
+  none: 'none',
+  demo_50: '50',
+  demo_1k: '1k',
+  demo_50k: '50k',
+  demo_100k: '100k',
+  demo_1m: '1M',
+  demo_10m: '10M',
+};
+function tierBadgeClass(tier: string): string {
+  if (tier === 'Tier1') return 'badge badge-halt';
+  if (tier === 'Tier2') return 'badge badge-warn';
+  return 'badge badge-safe';
+}
+function tierItemClass(tier: string): string {
+  if (tier === 'Tier1') return 'wb-item-halt';
+  if (tier === 'Tier2') return 'wb-item-warn';
+  return 'wb-item-safe';
+}
 
 const installMethods = [
   {
@@ -189,16 +212,37 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
         >
           <div class="install-cmd-row">
             <code id="install-cmd-code" class="mono install-cmd">{installMethods[0].cmd}</code>
-            <button type="button" id="install-copy-btn" class="control-btn">Copy</button>
+            <button type="button" id="install-copy-btn" class="control-btn code-action-btn">
+              <svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+              <svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+              <span class="code-action-label">Copy</span>
+            </button>
           </div>
           <p id="install-cmd-note" class="install-note">{installMethods[0].note}</p>
         </div>
       </div>
 
       <div class="hero-links">
-        <a class="btn btn-primary" href={withBase('/playground/')}>Open Playground</a>
+        <a class="btn btn-primary" href={withBase('/playground/')}>
+          <span>Open Playground</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 12h14" />
+            <path d="m12 5 7 7-7 7" />
+          </svg>
+        </a>
         <a class="btn" href={withBase('/rules/')}>Browse 81 rules</a>
-        <a class="btn" href={REPO_URL} target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="btn" href={REPO_URL} target="_blank" rel="noopener noreferrer">
+          <span>GitHub</span>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7 17 17 7" />
+            <path d="M8 7h9v9" />
+          </svg>
+        </a>
       </div>
     </div>
   </section>
@@ -244,8 +288,8 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
               min="0"
               max={heroData.stops.length - 1}
               step="1"
-              value={Math.max(0, heroData.stops.findIndex((s) => s.id === 'demo_10m'))}
-              aria-label="Table size preset"
+              value={defaultStopIdx}
+              data-step={defaultStopIdx}
               aria-valuetext="10M rows"
             />
             <div class="wb-slider-ticks" role="group" aria-label="Table size stops">
@@ -257,7 +301,8 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
                   data-wb-stop={st.id}
                   data-wb-stop-index={idx}
                 >
-                  {st.label}
+                  <span class="wb-tick-full">{st.label}</span>
+                  <span class="wb-tick-short" aria-hidden="true">{shortStopLabels[st.id] || st.label}</span>
                 </button>
               ))}
             </div>
@@ -275,13 +320,30 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
           </div>
 
           <div class="wb-result-pane">
-            <div class="wb-verdict-row">
+            <div class="wb-verdict-row" aria-live="polite" aria-atomic="true">
               <span id="wb-verdict-badge" class="badge badge-halt">{defaultRun.verdict}</span>
               <span id="wb-meta" class="mono wb-meta">
                 exit {defaultRun.exit_code} · 10M rows · confidence {defaultRun.confidence}
               </span>
             </div>
-            <div id="wb-findings"></div>
+            <div id="wb-findings">
+              {defaultRun.violations.length > 0 && (
+                <div class="wb-list">
+                  {defaultRun.violations.slice(0, 4).map((v) => (
+                    <div class={`wb-item ${tierItemClass(v.tier)}`}>
+                      <div class="wb-item-head">
+                        <span class={tierBadgeClass(v.tier)}>{v.tier}</span>
+                        <a class="mono wb-rule-link" href={withBase(`/rules/${encodeURIComponent(v.rule_id)}/`)}>
+                          {v.rule_id}
+                        </a>
+                        {typeof v.line === 'number' && <span class="mono wb-line">line {v.line}</span>}
+                      </div>
+                      <p class="wb-reason">{v.reason}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -568,7 +630,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   .why-section,
   .ci-section {
     max-width: 960px;
-    padding: 46px 20px;
+    padding-block: 46px;
   }
 
   .section-head {
@@ -733,6 +795,18 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     outline-offset: 2px;
   }
 
+  .wb-slider[data-step='0'] { --slider-pct: 0%; }
+  .wb-slider[data-step='1'] { --slider-pct: 16.6667%; }
+  .wb-slider[data-step='2'] { --slider-pct: 33.3333%; }
+  .wb-slider[data-step='3'] { --slider-pct: 50%; }
+  .wb-slider[data-step='4'] { --slider-pct: 66.6667%; }
+  .wb-slider[data-step='5'] { --slider-pct: 83.3333%; }
+  .wb-slider[data-step='6'] { --slider-pct: 100%; }
+
+  .wb-slider:focus-visible {
+    box-shadow: 0 0 0 2px var(--accent), inset 0 1px 3px rgba(0, 0, 0, 0.45);
+  }
+
   .wb-slider:focus-visible::-moz-range-thumb {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
@@ -787,6 +861,20 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     width: 2px;
     background: var(--accent);
     opacity: 1;
+  }
+
+  .wb-tick-short {
+    display: none;
+  }
+
+  @media (max-width: 520px) {
+    .wb-tick-full {
+      display: none;
+    }
+
+    .wb-tick-short {
+      display: inline;
+    }
   }
 
   .wb-grid {
@@ -853,15 +941,34 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   #wb-findings :global(.wb-item) {
     padding: 10px 12px;
     background: var(--surface-2);
-    border-left: 2px solid var(--accent);
+    border-left: 3px solid var(--accent);
     border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  }
+
+  #wb-findings :global(.wb-item-halt) {
+    border-left-color: var(--status-halt);
+  }
+
+  #wb-findings :global(.wb-item-warn) {
+    border-left-color: var(--status-warn);
+  }
+
+  #wb-findings :global(.wb-item-safe) {
+    border-left-color: var(--status-safe);
   }
 
   #wb-findings :global(.wb-item-head) {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     margin-bottom: 4px;
+  }
+
+  #wb-findings :global(.wb-line) {
+    margin-left: auto;
+    font-size: 0.74rem;
+    color: var(--text-muted);
   }
 
   #wb-findings :global(.wb-rule-link) {
@@ -987,6 +1094,16 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     cursor: pointer;
     font-weight: 500;
     color: var(--text-primary);
+    transition: color 120ms ease;
+  }
+
+  .ci-details summary:hover {
+    color: var(--accent);
+  }
+
+  .ci-details[open] summary {
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-subtle);
   }
 
   .ci-pr-pre {

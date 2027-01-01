@@ -1,7 +1,8 @@
 ---
 import { withBase } from '../lib/paths';
 
-const currentPath = Astro.url.pathname;
+const normalize = (p: string) => (p.endsWith('/') ? p : `${p}/`);
+const currentPath = normalize(Astro.url.pathname);
 
 const links = [
   { label: 'Overview', href: withBase('/compare/') },
@@ -16,7 +17,7 @@ const links = [
 
 <nav class="docs-subnav" aria-label="Comparison pages">
   {links.map((item) => (
-    <a href={item.href} aria-current={currentPath === item.href ? 'page' : undefined}>
+    <a href={item.href} aria-current={currentPath === normalize(item.href) ? 'page' : undefined}>
       {item.label}
     </a>
   ))}

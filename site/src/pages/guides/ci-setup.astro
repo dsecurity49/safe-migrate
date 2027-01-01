@@ -172,20 +172,6 @@ const prompts = {
       </button>
     </div>
 
-    <div class="prompt-strip">
-      <p class="prompt-strip-copy">
-        Wiring this up with a coding agent? Copy a setup prompt for the selected tier.
-      </p>
-      <button
-        type="button"
-        id="ci-copy-prompt"
-        class="control-btn"
-        data-prompts={JSON.stringify(prompts)}
-      >
-        Copy setup prompt
-      </button>
-    </div>
-
     <div id="ci-panel-preview" class="tab-panel" role="tabpanel" aria-labelledby="ci-tab-preview" data-ci-panel="preview">
       <p>
         Needs no secrets and no database connection. Setting <code>no-cache: 'true'</code> and{' '}
@@ -227,6 +213,21 @@ const prompts = {
         lang="yaml"
         label=".github/workflows/safe-migrate.yml (PR gate)"
       />
+    </div>
+
+    <div class="prompt-strip">
+      <p class="prompt-strip-copy">
+        Wiring this up with a coding agent? Copy a setup prompt for the selected tier.
+      </p>
+      <button
+        type="button"
+        id="ci-copy-prompt"
+        class="control-btn code-action-btn"
+        data-prompts={JSON.stringify(prompts)}
+      >
+        <svg class="code-icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg><svg class="code-icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+        <span class="code-action-label">Copy setup prompt</span>
+      </button>
     </div>
 
     <h2>3-week rollout without breaking merges</h2>
@@ -328,6 +329,7 @@ const prompts = {
         </table>
       </div>
     </details>
+    <GuidesNav variant="pager" />
   </article>
 </BaseLayout>
 
@@ -376,16 +378,30 @@ const prompts = {
   }
   bindTablistKeyboard(tabs, activateTab);
 
+  let copyTimer: number | undefined;
   promptBtn?.addEventListener('click', async () => {
     const text = promptMap[activeTier] || promptMap.preview || '';
+    const labelEl = promptBtn.querySelector('.code-action-label');
+    const setLabel = (val: string) => {
+      if (labelEl) labelEl.textContent = val;
+      else promptBtn.textContent = val;
+    };
+    if (copyTimer) window.clearTimeout(copyTimer);
     try {
       await navigator.clipboard.writeText(text);
-      promptBtn.textContent = 'Copied';
-      window.setTimeout(() => {
-        promptBtn.textContent = 'Copy setup prompt';
-      }, 1200);
+      promptBtn.dataset.state = 'copied';
+      setLabel('Copied');
+      copyTimer = window.setTimeout(() => {
+        delete promptBtn.dataset.state;
+        setLabel('Copy setup prompt');
+      }, 1400);
     } catch {
-      promptBtn.textContent = 'Copy failed';
+      promptBtn.dataset.state = 'failed';
+      setLabel('Copy failed');
+      copyTimer = window.setTimeout(() => {
+        delete promptBtn.dataset.state;
+        setLabel('Copy setup prompt');
+      }, 1500);
     }
   });
 </script>

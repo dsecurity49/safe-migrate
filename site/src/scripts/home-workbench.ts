@@ -99,19 +99,26 @@ function initInstallBar() {
     selectTab(tab.getAttribute('data-install-tab') || 'npx');
   });
 
+  let copyTimer: number | undefined;
   copyBtn?.addEventListener('click', async () => {
     const text = codeEl.textContent || '';
+    const labelEl = copyBtn.querySelector('.code-action-label');
+    if (copyTimer) window.clearTimeout(copyTimer);
     try {
       await navigator.clipboard.writeText(text);
-      copyBtn.textContent = 'Copied';
-      setTimeout(() => {
-        copyBtn.textContent = 'Copy';
+      copyBtn.dataset.state = 'copied';
+      if (labelEl) labelEl.textContent = 'Copied';
+      copyTimer = window.setTimeout(() => {
+        delete copyBtn.dataset.state;
+        if (labelEl) labelEl.textContent = 'Copy';
       }, 1400);
     } catch {
-      copyBtn.textContent = 'Failed';
-      setTimeout(() => {
-        copyBtn.textContent = 'Copy';
-      }, 1400);
+      copyBtn.dataset.state = 'failed';
+      if (labelEl) labelEl.textContent = 'Failed';
+      copyTimer = window.setTimeout(() => {
+        delete copyBtn.dataset.state;
+        if (labelEl) labelEl.textContent = 'Copy';
+      }, 1500);
     }
   });
 }
@@ -182,9 +189,7 @@ function initHeroWorkbench() {
     const activeStopObj = data.stops[stopIdx] || data.stops[data.stops.length - 1];
     if (rowSlider) {
       rowSlider.value = String(stopIdx);
-      const maxIdx = Math.max(1, data.stops.length - 1);
-      const pct = Math.round((stopIdx / maxIdx) * 100);
-      rowSlider.style.setProperty('--slider-pct', `${pct}%`);
+      rowSlider.dataset.step = String(stopIdx);
       rowSlider.setAttribute('aria-valuetext', activeStopObj.label);
     }
     if (sliderValueEl) {
@@ -243,7 +248,9 @@ function initHeroWorkbench() {
         list.className = 'wb-list';
         for (const v of run.violations.slice(0, 4)) {
           const item = document.createElement('div');
-          item.className = 'wb-item';
+          const tierMod =
+            v.tier === 'Tier1' ? 'wb-item-halt' : v.tier === 'Tier2' ? 'wb-item-warn' : 'wb-item-safe';
+          item.className = `wb-item ${tierMod}`;
 
           const row = document.createElement('div');
           row.className = 'wb-item-head';
@@ -258,6 +265,13 @@ function initHeroWorkbench() {
           ruleLink.href = `${data.baseUrl}rules/${encodeURIComponent(v.rule_id)}/`;
           ruleLink.textContent = v.rule_id;
           row.appendChild(ruleLink);
+
+          if (typeof v.line === 'number') {
+            const lineEl = document.createElement('span');
+            lineEl.className = 'mono wb-line';
+            lineEl.textContent = `line ${v.line}`;
+            row.appendChild(lineEl);
+          }
 
           item.appendChild(row);
 
