@@ -1,5 +1,8 @@
 ---
-import '@fontsource-variable/inter';
+import '@fontsource-variable/newsreader';
+import '@fontsource/ibm-plex-sans/400.css';
+import '@fontsource/ibm-plex-sans/500.css';
+import '@fontsource/ibm-plex-sans/600.css';
 import '@fontsource-variable/jetbrains-mono';
 import '../styles/tokens.css';
 import '../styles/global.css';
@@ -30,11 +33,19 @@ const canonicalUrl = absoluteUrl(canonicalPath);
 const currentPath = Astro.url.pathname;
 
 const navItems = [
-  { label: 'Playground', href: withBase('/playground/') },
-  { label: 'Rules', href: withBase('/rules/') },
-  { label: 'Guides', href: withBase('/guides/ci-setup/') },
-  { label: 'Compare', href: withBase('/compare/') },
+  { label: 'Playground', href: withBase('/playground/'), matchPrefixes: [withBase('/playground/')] },
+  { label: 'Rules', href: withBase('/rules/'), matchPrefixes: [withBase('/rules/')] },
+  { label: 'Guides', href: withBase('/guides/ci-setup/'), matchPrefixes: [withBase('/guides/')] },
+  {
+    label: 'Compare',
+    href: withBase('/compare/'),
+    matchPrefixes: [withBase('/compare/'), withBase('/vs/')],
+  },
 ];
+
+function isNavActive(prefixes: string[]): boolean {
+  return prefixes.some((prefix) => currentPath.startsWith(prefix));
+}
 
 const cspDirectives = [
   "default-src 'self'",
@@ -70,6 +81,7 @@ const cspDirectives = [
     <slot name="head" />
   </head>
   <body>
+    <div class="grain-layer" aria-hidden="true"></div>
     <a class="skip-link" href="#main-content">Skip to main content</a>
 
     <header class="site-header" data-variant={headerVariant} id="site-header">
@@ -83,7 +95,7 @@ const cspDirectives = [
           {navItems.map((item) => (
             <a
               href={item.href}
-              aria-current={currentPath.startsWith(item.href) ? 'page' : undefined}
+              aria-current={isNavActive(item.matchPrefixes) ? 'page' : undefined}
             >
               {item.label}
             </a>
@@ -98,7 +110,7 @@ const cspDirectives = [
             type="button"
             id="search-open-btn"
             class="control-btn"
-            aria-label="Open search (Command K)"
+            aria-label="Open search"
           >
             <span>Search</span>
             <kbd class="kbd">⌘K</kbd>
@@ -112,9 +124,46 @@ const cspDirectives = [
           >
             Light
           </button>
+          <button
+            type="button"
+            id="mobile-nav-btn"
+            class="control-btn mobile-nav-btn"
+            aria-label="Open navigation menu"
+            aria-controls="mobile-nav-dialog"
+            aria-expanded="false"
+          >
+            Menu
+          </button>
         </div>
       </div>
     </header>
+
+    <dialog id="mobile-nav-dialog" class="mobile-nav-dialog" aria-label="Site navigation">
+      <div class="mobile-nav-shell">
+        <div class="mobile-nav-head">
+          <span class="mobile-nav-title">safe-migrate</span>
+          <button type="button" id="mobile-nav-close" class="control-btn" aria-label="Close navigation menu">
+            Close
+          </button>
+        </div>
+        <nav class="mobile-nav-list" aria-label="Mobile navigation">
+          <a href={withBase('/')} aria-current={currentPath === withBase('/') ? 'page' : undefined}>
+            Home
+          </a>
+          {navItems.map((item) => (
+            <a
+              href={item.href}
+              aria-current={isNavActive(item.matchPrefixes) ? 'page' : undefined}
+            >
+              {item.label}
+            </a>
+          ))}
+          <a href={REPO_URL} target="_blank" rel="noopener noreferrer">
+            GitHub
+          </a>
+        </nav>
+      </div>
+    </dialog>
 
     <main id="main-content" data-pagefind-body={pagefindIgnore ? undefined : ''}>
       <slot />
@@ -122,7 +171,7 @@ const cspDirectives = [
 
     <footer class="site-footer">
       <div class="container footer-inner">
-        <span>safe-migrate · PostgreSQL 14–19 migration linter · MIT / Apache-2.0</span>
+        <span>safe-migrate / PostgreSQL 14-19 migration linter / MIT or Apache-2.0</span>
         <div class="footer-links">
           <a href={withBase('/playground/')}>Playground</a>
           <a href={withBase('/rules/')}>Rules</a>
@@ -176,14 +225,50 @@ const cspDirectives = [
         }
       });
 
-      // Auto-hide header on scroll down on the Home variant only.
+      // Mobile navigation drawer
+      const mobileNavBtn = document.getElementById('mobile-nav-btn');
+      const mobileNavClose = document.getElementById('mobile-nav-close');
+      const mobileNavDialog = document.getElementById('mobile-nav-dialog') as HTMLDialogElement | null;
+
+      function closeMobileNav() {
+        if (mobileNavDialog?.open) {
+          mobileNavDialog.close();
+        }
+        mobileNavBtn?.setAttribute('aria-expanded', 'false');
+      }
+
+      mobileNavBtn?.addEventListener('click', () => {
+        if (!mobileNavDialog) return;
+        if (!mobileNavDialog.open) {
+          mobileNavDialog.showModal();
+          mobileNavBtn.setAttribute('aria-expanded', 'true');
+        }
+      });
+
+      mobileNavClose?.addEventListener('click', closeMobileNav);
+      mobileNavDialog?.addEventListener('close', () => {
+        mobileNavBtn?.setAttribute('aria-expanded', 'false');
+      });
+      mobileNavDialog?.addEventListener('click', (event) => {
+        if (event.target === mobileNavDialog) {
+          closeMobileNav();
+        }
+      });
+
+      // Auto-hide header on scroll down on desktop Home variant only, never while focused.
       const header = document.getElementById('site-header');
-      if (header?.dataset.variant === 'home') {
+      const isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
+      if (header?.dataset.variant === 'home' && !isCoarsePointer) {
         let lastY = window.scrollY;
         window.addEventListener(
           'scroll',
           () => {
             const currentY = window.scrollY;
+            if (header.matches(':focus-within') || mobileNavDialog?.open) {
+              header.classList.remove('is-hidden');
+              lastY = currentY;
+              return;
+            }
             if (currentY > 96 && currentY > lastY) {
               header.classList.add('is-hidden');
             } else {

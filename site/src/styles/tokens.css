@@ -1,66 +1,172 @@
 /*
- * Deep Ink Slate (default dark) & Warm Paper Slate (light)
- * Every text and status token clears WCAG 2.2 SC 1.4.3 (>= 4.5:1) on --surface-2.
- * --border-control clears WCAG 2.2 SC 1.4.11 (>= 3.0:1) on --surface-2.
+ * Mineral Strata Design System (OKLCH tonal elevation)
+ * Dark (default): Slate -> Warm Ironstone -> Cool Deep Shale -> Obsidian Bedrock
+ * Light ([data-theme='light']): Sunlit Limestone -> Warm Sandstone -> Cool Slate-Shale -> Deep Basalt Bedrock
+ * Every text and status token clears WCAG 2.2 SC 1.4.3 (>= 4.5:1) on its surface.
+ * --border-control / --line-strong clears WCAG 2.2 SC 1.4.11 (>= 3.0:1).
  */
 
 :root {
   color-scheme: dark;
 
-  --bg: #0c0e12;
-  --surface-1: #13161c;
-  --surface-2: #1b2028;
-  --border-subtle: #262c36;
-  --border-control: #667285;
+  /* Mineral strata depth bands (dark borehole) */
+  --strata-0: oklch(0.175 0.012 245);
+  --strata-1: oklch(0.215 0.018 55);
+  --strata-2: oklch(0.195 0.018 225);
+  --strata-3: oklch(0.13 0.012 250);
+  --strata-3-ink: oklch(0.935 0.01 85);
+  --strata-3-secondary: oklch(0.79 0.012 82);
+  --strata-3-muted: oklch(0.655 0.012 78);
+  --strata-3-line: oklch(0.28 0.015 248);
+  --strata-3-well: oklch(0.1 0.01 250);
+  --strata-3-well-bar: oklch(0.125 0.011 250);
 
-  --text-primary: #f1f3f5;
-  --text-secondary: #b4bcc8;
-  --text-muted: #8e98a8;
+  /* Functional surfaces */
+  --surface-raised: oklch(0.225 0.012 245);
+  --surface-well: oklch(0.125 0.009 245);
+  --surface-well-bar: oklch(0.155 0.011 245);
+  --surface-hover: oklch(0.265 0.014 245);
 
-  --accent: #60a5fa;
-  --accent-fg: #0c0e12;
+  /* Ink hierarchy */
+  --ink-primary: oklch(0.93 0.01 82);
+  --ink-secondary: oklch(0.785 0.012 78);
+  --ink-muted: oklch(0.655 0.012 74);
+  --ink-well: oklch(0.925 0.01 82);
+  --ink-well-muted: oklch(0.66 0.012 74);
 
-  --status-safe: #34d399;
-  --status-warn: #fbbf24;
-  --status-halt: #f87171;
+  /* Hairlines & control borders */
+  --line-subtle: oklch(0.295 0.013 245);
+  --line-strong: oklch(0.49 0.015 245);
+  --line-well: oklch(0.25 0.012 245);
 
-  --status-safe-bg: rgba(52, 211, 153, 0.12);
-  --status-warn-bg: rgba(251, 191, 36, 0.12);
-  --status-halt-bg: rgba(248, 113, 113, 0.14);
+  /* Semantic mineral-oxide states */
+  --oxide-halt: oklch(0.71 0.145 32);
+  --oxide-halt-bg: oklch(0.25 0.048 30);
+  --oxide-halt-ink: oklch(0.83 0.115 34);
 
-  --font-sans: 'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif;
+  --ochre-warn: oklch(0.78 0.12 75);
+  --ochre-warn-bg: oklch(0.26 0.042 72);
+  --ochre-warn-ink: oklch(0.86 0.1 78);
+
+  --sage-safe: oklch(0.73 0.095 152);
+  --sage-safe-bg: oklch(0.23 0.036 152);
+  --sage-safe-ink: oklch(0.83 0.085 152);
+
+  /* Brand terracotta & tactile button bevels */
+  --brand: oklch(0.7 0.145 36);
+  --brand-hover: oklch(0.75 0.145 38);
+  --brand-fg: oklch(0.14 0.012 40);
+  --brand-bevel: oklch(0.44 0.12 34);
+  --btn-bevel: oklch(0.11 0.008 245);
+
+  /* SQL syntax tokens inside recessed dark wells */
+  --syn-kw: oklch(0.78 0.105 42);
+  --syn-id: oklch(0.86 0.065 88);
+  --syn-str: oklch(0.78 0.085 152);
+  --syn-cmt: oklch(0.64 0.014 75);
+
+  /* Backward-compatible semantic aliases used across pages */
+  --bg: var(--strata-0);
+  --surface-1: var(--surface-raised);
+  --surface-2: var(--strata-1);
+  --border-subtle: var(--line-subtle);
+  --border-control: var(--line-strong);
+
+  --text-primary: var(--ink-primary);
+  --text-secondary: var(--ink-secondary);
+  --text-muted: var(--ink-muted);
+
+  --accent: var(--brand);
+  --accent-fg: var(--brand-fg);
+
+  --status-safe: var(--sage-safe-ink);
+  --status-warn: var(--ochre-warn-ink);
+  --status-halt: var(--oxide-halt-ink);
+
+  --status-safe-bg: var(--sage-safe-bg);
+  --status-warn-bg: var(--ochre-warn-bg);
+  --status-halt-bg: var(--oxide-halt-bg);
+
+  /* Typography & sharp geological geometry */
+  --font-display: 'Newsreader Variable', 'Newsreader', Georgia, 'Times New Roman', serif;
+  --font-sans: 'IBM Plex Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 4px;
 
   --max-width: 1120px;
-  --header-home-h: 52px;
-  --header-docs-h: 48px;
+  --header-home-h: 54px;
+  --header-docs-h: 50px;
 }
 
 [data-theme='light'] {
   color-scheme: light;
 
-  --bg: #f8f9fa;
-  --surface-1: #ffffff;
-  --surface-2: #eff1f4;
-  --border-subtle: #dce0e6;
-  --border-control: #737c8c;
+  /* Mineral strata depth bands (daylight outcrop) */
+  --strata-0: oklch(0.966 0.01 88);
+  --strata-1: oklch(0.918 0.024 78);
+  --strata-2: oklch(0.885 0.016 232);
+  --strata-3: oklch(0.215 0.015 245);
+  --strata-3-ink: oklch(0.935 0.01 85);
+  --strata-3-secondary: oklch(0.79 0.012 82);
+  --strata-3-muted: oklch(0.655 0.012 78);
+  --strata-3-line: oklch(0.34 0.015 245);
+  --strata-3-well: oklch(0.155 0.012 245);
+  --strata-3-well-bar: oklch(0.185 0.013 245);
 
-  --text-primary: #111318;
-  --text-secondary: #3e4552;
-  --text-muted: #555e6d;
+  --surface-raised: oklch(0.986 0.006 85);
+  --surface-well: oklch(0.21 0.012 65);
+  --surface-well-bar: oklch(0.18 0.012 65);
+  --surface-hover: oklch(0.905 0.016 80);
 
-  --accent: #1d4ed8;
-  --accent-fg: #ffffff;
+  --ink-primary: oklch(0.21 0.015 58);
+  --ink-secondary: oklch(0.38 0.014 62);
+  --ink-muted: oklch(0.49 0.013 65);
+  --ink-well: oklch(0.925 0.01 82);
+  --ink-well-muted: oklch(0.69 0.012 78);
 
-  --status-safe: #047857;
-  --status-warn: #92400e;
-  --status-halt: #b91c1c;
+  --line-subtle: oklch(0.835 0.015 78);
+  --line-strong: oklch(0.58 0.016 70);
+  --line-well: oklch(0.31 0.014 65);
 
-  --status-safe-bg: rgba(4, 120, 87, 0.08);
-  --status-warn-bg: rgba(146, 64, 14, 0.09);
-  --status-halt-bg: rgba(185, 28, 28, 0.09);
+  --oxide-halt: oklch(0.5 0.165 32);
+  --oxide-halt-bg: oklch(0.93 0.032 34);
+  --oxide-halt-ink: oklch(0.4 0.155 30);
+
+  --ochre-warn: oklch(0.55 0.135 68);
+  --ochre-warn-bg: oklch(0.94 0.038 78);
+  --ochre-warn-ink: oklch(0.41 0.115 64);
+
+  --sage-safe: oklch(0.45 0.085 152);
+  --sage-safe-bg: oklch(0.93 0.025 152);
+  --sage-safe-ink: oklch(0.35 0.08 152);
+
+  --brand: oklch(0.48 0.155 34);
+  --brand-hover: oklch(0.42 0.155 34);
+  --brand-fg: oklch(0.985 0.006 85);
+  --brand-bevel: oklch(0.34 0.125 32);
+  --btn-bevel: oklch(0.76 0.016 76);
+
+  --bg: var(--strata-0);
+  --surface-1: var(--surface-raised);
+  --surface-2: var(--strata-1);
+  --border-subtle: var(--line-subtle);
+  --border-control: var(--line-strong);
+
+  --text-primary: var(--ink-primary);
+  --text-secondary: var(--ink-secondary);
+  --text-muted: var(--ink-muted);
+
+  --accent: var(--brand);
+  --accent-fg: var(--brand-fg);
+
+  --status-safe: var(--sage-safe-ink);
+  --status-warn: var(--ochre-warn-ink);
+  --status-halt: var(--oxide-halt-ink);
+
+  --status-safe-bg: var(--sage-safe-bg);
+  --status-warn-bg: var(--ochre-warn-bg);
+  --status-halt-bg: var(--oxide-halt-bg);
 }

@@ -21,10 +21,28 @@ body {
   flex-direction: column;
   background-color: var(--bg);
   color: var(--text-primary);
+  overflow-x: clip;
 }
 
 main {
   flex: 1;
+}
+
+h1,
+h2 {
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.16;
+  color: var(--text-primary);
+}
+
+h3,
+h4 {
+  font-family: var(--font-sans);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
 }
 
 a {
@@ -54,6 +72,54 @@ kbd,
   font-variant-numeric: tabular-nums slashed-zero;
 }
 
+/* Subtle mineral stipple overlay */
+.grain-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 40;
+  opacity: 0.045;
+  filter: invert(1);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'%3E%3Ccircle cx='8' cy='12' r='0.7' fill='%23000'/%3E%3Ccircle cx='28' cy='6' r='0.5' fill='%23000'/%3E%3Ccircle cx='50' cy='18' r='0.8' fill='%23000'/%3E%3Ccircle cx='18' cy='34' r='0.6' fill='%23000'/%3E%3Ccircle cx='42' cy='30' r='0.5' fill='%23000'/%3E%3Ccircle cx='58' cy='46' r='0.7' fill='%23000'/%3E%3Ccircle cx='12' cy='54' r='0.6' fill='%23000'/%3E%3Ccircle cx='34' cy='52' r='0.8' fill='%23000'/%3E%3C/svg%3E");
+}
+
+[data-theme='light'] .grain-layer {
+  opacity: 0.028;
+  filter: none;
+}
+
+/* Strata surface band helpers */
+.strata-band-0 {
+  background-color: var(--strata-0);
+}
+
+.strata-band-1 {
+  background-color: var(--strata-1);
+}
+
+.strata-band-2 {
+  background-color: var(--strata-2);
+}
+
+.strata-band-3 {
+  background-color: var(--strata-3);
+  color: var(--strata-3-ink);
+}
+
+.strata-seam {
+  display: block;
+  width: 100%;
+  height: 28px;
+  overflow: hidden;
+  line-height: 0;
+}
+
+.strata-seam svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 .skip-link {
   position: absolute;
   left: -9999px;
@@ -78,7 +144,7 @@ kbd,
   padding: 0 20px;
 }
 
-/* Header: auto-hiding 52px on home, softly pinned 48px on docs/rules/playground */
+/* Header: sticky mineral bar */
 .site-header {
   position: sticky;
   top: 0;
@@ -106,6 +172,7 @@ kbd,
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  min-width: 0;
 }
 
 .brand {
@@ -113,11 +180,14 @@ kbd,
   align-items: center;
   gap: 8px;
   color: var(--text-primary);
+  font-family: var(--font-mono);
   font-weight: 600;
-  font-size: 0.95rem;
-  letter-spacing: -0.01em;
+  font-size: 0.94rem;
+  letter-spacing: -0.02em;
   min-height: 44px;
-  padding: 0 4px;
+  padding: 0 2px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .brand:hover {
@@ -127,18 +197,19 @@ kbd,
 
 .brand-version {
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: 0.72rem;
+  font-weight: 500;
   color: var(--text-muted);
   background: var(--surface-2);
   border: 1px solid var(--border-subtle);
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
 }
 
 .nav-links {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 
 .nav-links a {
@@ -149,13 +220,18 @@ kbd,
   min-height: 44px;
   display: inline-flex;
   align-items: center;
-  border-radius: var(--radius-sm);
+  border-bottom: 2px solid transparent;
 }
 
-.nav-links a:hover,
+.nav-links a:hover {
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
 .nav-links a[aria-current='page'] {
   color: var(--text-primary);
-  background: var(--surface-2);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
   text-decoration: none;
 }
 
@@ -163,17 +239,24 @@ kbd,
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
+.mobile-nav-btn {
+  display: none;
+}
+
+/* Tactile stamped buttons */
 .btn,
 button.control-btn {
   font-family: var(--font-sans);
-  font-size: 0.85rem;
+  font-size: 0.84rem;
   font-weight: 500;
   color: var(--text-primary);
-  background: var(--surface-2);
+  background: var(--surface-1);
   border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
+  box-shadow: 0 2px 0 var(--btn-bevel);
   min-height: 36px;
   min-width: 36px;
   padding: 0 12px;
@@ -182,73 +265,96 @@ button.control-btn {
   justify-content: center;
   gap: 8px;
   cursor: pointer;
-  transition: none;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
 }
 
 .btn:hover,
 button.control-btn:hover {
   border-color: var(--accent);
+  background: var(--surface-hover);
   color: var(--text-primary);
   text-decoration: none;
+}
+
+.btn:active,
+button.control-btn:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 var(--btn-bevel);
 }
 
 .btn-primary {
   background: var(--accent);
   color: var(--accent-fg);
   border-color: var(--accent);
+  box-shadow: 0 2px 0 var(--brand-bevel);
   font-weight: 600;
 }
 
 .btn-primary:hover {
-  opacity: 0.92;
+  background: var(--brand-hover);
+  border-color: var(--brand-hover);
   color: var(--accent-fg);
 }
 
+.btn-primary:active {
+  box-shadow: 0 1px 0 var(--brand-bevel);
+}
+
+/* Hide keyboard shortcut hint on touch/mobile devices */
 .kbd {
+  display: none;
   font-family: var(--font-mono);
   font-size: 0.72rem;
   color: var(--text-muted);
-  background: var(--surface-1);
+  background: var(--bg);
   border: 1px solid var(--border-subtle);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 1px 5px;
 }
 
-/* Status badges (zero transition latency) */
+@media (hover: hover) and (pointer: fine) {
+  .kbd {
+    display: inline-block;
+  }
+}
+
+/* Status badges (mineral-oxide indicators) */
 .badge {
   display: inline-flex;
   align-items: center;
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   font-weight: 600;
   padding: 2px 8px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.03em;
 }
 
 .badge-safe {
   color: var(--status-safe);
   background: var(--status-safe-bg);
-  border-color: var(--status-safe);
+  border-color: var(--sage-safe);
 }
 
 .badge-warn {
   color: var(--status-warn);
   background: var(--status-warn-bg);
-  border-color: var(--status-warn);
+  border-color: var(--ochre-warn);
 }
 
 .badge-halt {
   color: var(--status-halt);
   background: var(--status-halt-bg);
-  border-color: var(--status-halt);
+  border-color: var(--oxide-halt);
 }
 
-/* Separated code bar + scroll container */
+/* Recessed dark SQL/code well */
 .code-block {
-  background: var(--surface-1);
-  border: 1px solid var(--border-subtle);
+  background: var(--surface-well);
+  color: var(--ink-well);
+  border: 1px solid var(--line-well);
   border-radius: var(--radius-md);
   overflow: hidden;
   margin: 16px 0;
@@ -256,38 +362,46 @@ button.control-btn:hover {
 
 .code-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 6px 12px;
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--border-subtle);
+  gap: 8px 12px;
+  padding: 7px 12px;
+  background: var(--surface-well-bar);
+  border-bottom: 1px solid var(--line-well);
   font-family: var(--font-mono);
-  font-size: 0.78rem;
-  color: var(--text-secondary);
+  font-size: 0.76rem;
+  color: var(--ink-well-muted);
+  min-width: 0;
+}
+
+.code-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .code-bar-actions {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .code-action-btn {
   font-family: var(--font-mono);
-  font-size: 0.74rem;
-  color: var(--text-secondary);
-  background: var(--surface-1);
-  border: 1px solid var(--border-control);
-  border-radius: 4px;
+  font-size: 0.73rem;
+  color: var(--ink-well);
+  background: var(--surface-well);
+  border: 1px solid var(--line-well);
+  border-radius: var(--radius-sm);
   padding: 4px 8px;
   min-height: 28px;
   cursor: pointer;
 }
 
 .code-action-btn:hover {
-  color: var(--text-primary);
-  border-color: var(--accent);
+  border-color: var(--brand);
+  color: var(--ink-well);
 }
 
 .code-scroll {
@@ -297,9 +411,9 @@ button.control-btn:hover {
 
 .code-scroll pre {
   margin: 0;
-  font-size: 0.85rem;
-  line-height: 1.55;
-  color: var(--text-primary);
+  font-size: 0.84rem;
+  line-height: 1.58;
+  color: var(--ink-well);
   white-space: pre;
 }
 
@@ -308,13 +422,90 @@ button.control-btn:hover {
   overflow-wrap: anywhere;
 }
 
-/* Footer */
+@media (max-width: 640px) {
+  .code-block[data-wrap='auto'] .code-scroll pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Mobile navigation drawer */
+.mobile-nav-dialog {
+  margin: 0;
+  margin-left: auto;
+  padding: 0;
+  width: min(320px, 86vw);
+  height: 100dvh;
+  max-height: 100dvh;
+  border: none;
+  border-left: 1px solid var(--border-control);
+  background: var(--bg);
+  color: var(--text-primary);
+  box-shadow: -16px 0 40px rgba(0, 0, 0, 0.35);
+}
+
+.mobile-nav-dialog::backdrop {
+  background: rgba(10, 12, 16, 0.6);
+}
+
+.mobile-nav-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.mobile-nav-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  min-height: 52px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+}
+
+.mobile-nav-title {
+  font-family: var(--font-mono);
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mobile-nav-list {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px;
+  gap: 4px;
+}
+
+.mobile-nav-list a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 0.96rem;
+  font-weight: 500;
+  border-left: 2px solid transparent;
+}
+
+.mobile-nav-list a:hover,
+.mobile-nav-list a[aria-current='page'] {
+  color: var(--text-primary);
+  background: var(--surface-2);
+  border-left-color: var(--accent);
+  text-decoration: none;
+}
+
+/* Deep Basalt Bedrock footer */
 .site-footer {
-  border-top: 1px solid var(--border-subtle);
-  padding: 28px 0;
+  background: var(--strata-3);
+  border-top: 1px solid var(--strata-3-line);
+  padding: 32px 0;
   margin-top: 64px;
-  font-size: 0.85rem;
-  color: var(--text-muted);
+  font-size: 0.84rem;
+  color: var(--strata-3-muted);
 }
 
 .footer-inner {
@@ -332,7 +523,12 @@ button.control-btn:hover {
 }
 
 .footer-links a {
-  color: var(--text-secondary);
+  color: var(--strata-3-ink);
+  font-weight: 500;
+}
+
+.footer-links a:hover {
+  color: var(--brand);
 }
 
 /* Coarse pointer ergonomics: 44x44 touch targets & 16px inputs */
@@ -354,5 +550,23 @@ button.control-btn:hover {
 @media (max-width: 768px) {
   .nav-links {
     display: none;
+  }
+
+  .mobile-nav-btn {
+    display: inline-flex;
+  }
+
+  .header-inner {
+    gap: 8px;
+  }
+}
+
+@media (max-width: 520px) {
+  .brand-version {
+    display: none;
+  }
+
+  .container {
+    padding: 0 16px;
   }
 }
