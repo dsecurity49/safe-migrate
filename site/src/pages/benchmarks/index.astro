@@ -31,6 +31,51 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
           Generated {results.generated_at} · {results.corpus_total_cases} unique SQL cases · PG{' '}
           {results.by_pg_version.map((r) => r.pg_version).join(' / ')}
         </p>
+        <p class="bench-legend">
+          <strong>P (Precision)</strong> = share of flagged cases that were actually unsafe (fewer
+          false positives); <strong>R (Recall)</strong> = share of evaluated unsafe cases caught
+          (fewer missed hazards); <strong>F1</strong> = harmonic mean of P and R;{' '}
+          <strong>Err</strong> = parse or execution errors; <strong>Wall</strong> = total runtime.
+        </p>
+        <details class="bench-explainer">
+          <summary>How to read these scores (P, R, F1, Err, Block vs Any)</summary>
+          <div class="bench-explainer-body">
+            <p>
+              Every SQL file in the 300-case corpus is labeled ahead of time as either{' '}
+              <strong>unsafe</strong> (204 cases, e.g. locking a large table or dropping a column a
+              view depends on) or <strong>safe</strong> (96 cases, e.g. a{' '}
+              <code>CONCURRENTLY</code> index or a 50-row table). Each run sorts files into four
+              buckets: <strong>TP</strong> (unsafe and flagged), <strong>FP</strong> (safe but
+              flagged anyway), <strong>FN</strong> (unsafe and missed), and <strong>TN</strong>{' '}
+              (safe and passed).
+            </p>
+            <ul>
+              <li>
+                <strong>P (Precision) = TP / (TP + FP):</strong> When a tool flags a PR, how often
+                is it actually right? High precision means fewer false alarms.
+              </li>
+              <li>
+                <strong>R (Recall) = TP / (TP + FN):</strong> Out of all real hazards the tool could
+                evaluate, how many did it catch? High recall means fewer missed outages.
+              </li>
+              <li>
+                <strong>F1 = 2 × (P × R) / (P + R):</strong> Harmonic mean of Precision and Recall.
+                Unlike a plain average, you cannot game F1 by flagging nothing (100% P, 10% R gives
+                18.2% F1) or flagging everything.
+              </li>
+              <li>
+                <strong>Err:</strong> Files where the tool crashed or failed to parse/execute the
+                SQL. Errored files are excluded from evaluated <code>R</code>, which is why{' '}
+                <code>Err</code> is shown right beside it.
+              </li>
+              <li>
+                <strong>Block vs Any:</strong> <code>Block</code> counts only findings that fail CI
+                under the tool&apos;s default gate; <code>Any</code> counts non-blocking warnings
+                and advisories too.
+              </li>
+            </ul>
+          </div>
+        </details>
 
         {results.by_pg_version.map((run) => (
           <section class="bench-section">
@@ -46,14 +91,14 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
                   <tr>
                     <th>Tool</th>
                     <th>Class</th>
-                    <th>Err</th>
-                    <th>Block P</th>
-                    <th>Block R</th>
-                    <th>Block F1</th>
-                    <th>Any P</th>
-                    <th>Any R</th>
-                    <th>Any F1</th>
-                    <th>Wall</th>
+                    <th title="Cases where the tool errored or failed to parse/execute">Err</th>
+                    <th title="Precision under the default blocking CI gate: TP / (TP + FP)">Block P</th>
+                    <th title="Recall under the default blocking CI gate: TP / (TP + FN)">Block R</th>
+                    <th title="Harmonic mean of Block Precision and Block Recall">Block F1</th>
+                    <th title="Precision when warnings and advisories also count as findings">Any P</th>
+                    <th title="Recall when warnings and advisories also count as findings">Any R</th>
+                    <th title="Harmonic mean of Any Precision and Any Recall">Any F1</th>
+                    <th title="Total wall-clock runtime across the corpus">Wall</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -195,3 +240,45 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
     </p>
   </article>
 </BaseLayout>
+
+<style>
+  .bench-legend {
+    font-size: 0.88rem;
+    color: var(--text-muted);
+    margin: -6px 0 12px;
+  }
+
+  .bench-explainer {
+    margin: 0 0 24px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--surface-raised);
+    padding: 10px 14px;
+  }
+
+  .bench-explainer summary {
+    cursor: pointer;
+    font-size: 0.88rem;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  .bench-explainer-body {
+    margin-top: 10px;
+    font-size: 0.88rem;
+    color: var(--text-secondary);
+  }
+
+  .bench-explainer-body p {
+    margin: 0 0 8px;
+  }
+
+  .bench-explainer-body ul {
+    margin: 0;
+    padding-left: 18px;
+  }
+
+  .bench-explainer-body li {
+    margin-bottom: 4px;
+  }
+</style>

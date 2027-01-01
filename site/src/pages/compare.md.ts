@@ -13,6 +13,8 @@ export const GET: APIRoute = () => {
       '',
       `Full PG 15, 18, and 19 tables and methodology: ${absoluteUrl('/benchmarks/')}`,
       '',
+      'Metrics: P (Precision) = TP / (TP + FP), R (Recall) = TP / (TP + FN), F1 = harmonic mean of P and R, Err = parse/execution errors. Block = default CI fail gate; Any = warnings and advisories included.',
+      '',
       '| Tool | Class | Err | Block P | Block R | Block F1 | Any F1 | Wall |',
       '| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |',
       ...latestRun.tools.map(

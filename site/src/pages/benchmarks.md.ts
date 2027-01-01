@@ -14,6 +14,8 @@ export const GET: APIRoute = () => {
   if (results) {
     lines.push(
       `Generated: ${results.generated_at} | Total corpus: ${results.corpus_total_cases} unique SQL cases | PostgreSQL: ${results.by_pg_version.map((r) => r.pg_version).join(', ')}`,
+      '',
+      'Metrics: P (Precision) = TP / (TP + FP), R (Recall) = TP / (TP + FN), F1 = harmonic mean of P and R, Err = parse/execution errors. Block = default CI fail gate; Any = warnings and advisories included.',
       ''
     );
 

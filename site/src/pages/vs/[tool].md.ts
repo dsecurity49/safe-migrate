@@ -11,6 +11,8 @@ function headToHeadTable(toolNames: string[]): string {
     '',
     `Full 300-case benchmark tables: ${absoluteUrl('/benchmarks/')}`,
     '',
+    'Metrics: P (Precision) = TP / (TP + FP), R (Recall) = TP / (TP + FN), F1 = harmonic mean of P and R, Err = parse/execution errors. Block = default CI fail gate; Any = warnings and advisories included.',
+    '',
     '| PG | Tool | Err | Block P | Block R | Block F1 | Any F1 | Wall |',
     '| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |',
   ];

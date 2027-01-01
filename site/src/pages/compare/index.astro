@@ -40,12 +40,12 @@ const latestRun = results?.by_pg_version.at(-1);
               <tr>
                 <th>Tool</th>
                 <th>Class</th>
-                <th>Err</th>
-                <th>Block P</th>
-                <th>Block R</th>
-                <th>Block F1</th>
-                <th>Any F1</th>
-                <th>Wall</th>
+                <th title="Cases where the tool errored or failed to parse/execute">Err</th>
+                <th title="Precision under the default blocking CI gate: TP / (TP + FP)">Block P</th>
+                <th title="Recall under the default blocking CI gate: TP / (TP + FN)">Block R</th>
+                <th title="Harmonic mean of Block Precision and Block Recall">Block F1</th>
+                <th title="F1 score when warnings and advisories also count as findings">Any F1</th>
+                <th title="Total wall-clock runtime across the corpus">Wall</th>
               </tr>
             </thead>
             <tbody>
@@ -68,8 +68,12 @@ const latestRun = results?.by_pg_version.at(-1);
           </table>
         </div>
         <p class="compare-bench-link">
-          See PostgreSQL 15.20, 18.7, and 19.0 tables, scoring rules, and reproduction scripts on
-          the <a href={withBase('/benchmarks/')}>full Benchmarks page</a>.
+          <strong>P (Precision)</strong> = share of flagged cases that were actually unsafe (fewer
+          false positives); <strong>R (Recall)</strong> = share of evaluated unsafe cases caught
+          (fewer missed hazards); <strong>F1</strong> = harmonic mean of P and R;{' '}
+          <strong>Err</strong> = parse or execution errors. See PostgreSQL 15.20, 18.7, and 19.0
+          tables, scoring rules, and reproduction scripts on the{' '}
+          <a href={withBase('/benchmarks/')}>full Benchmarks page</a>.
         </p>
       </section>
     )}

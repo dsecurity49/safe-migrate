@@ -25,12 +25,12 @@ const selectedTools = new Set(['safe-migrate (cached)', 'safe-migrate (static)',
           <tr>
             <th>PG</th>
             <th>Tool</th>
-            <th>Err</th>
-            <th>Block P</th>
-            <th>Block R</th>
-            <th>Block F1</th>
-            <th>Any F1</th>
-            <th>Wall</th>
+            <th title="Cases where the tool errored or failed to parse/execute">Err</th>
+            <th title="Precision under the default blocking CI gate: TP / (TP + FP)">Block P</th>
+            <th title="Recall under the default blocking CI gate: TP / (TP + FN)">Block R</th>
+            <th title="Harmonic mean of Block Precision and Block Recall">Block F1</th>
+            <th title="F1 score when warnings and advisories also count as findings">Any F1</th>
+            <th title="Total wall-clock runtime across the corpus">Wall</th>
           </tr>
         </thead>
         <tbody>
@@ -57,9 +57,12 @@ const selectedTools = new Set(['safe-migrate (cached)', 'safe-migrate (static)',
       </table>
     </div>
     <p class="h2h-note">
-      <strong>Block</strong> scores each tool&apos;s default CI fail gate; <strong>Any</strong>{' '}
-      counts warnings and advisories too. See all 7 tool runs, caveats, and reproduction scripts on
-      the <a href={withBase('/benchmarks/')}>full Benchmarks page</a>.
+      <strong>P (Precision)</strong> = share of flagged cases that were actually unsafe (fewer false
+      positives); <strong>R (Recall)</strong> = share of evaluated unsafe cases caught (fewer missed
+      hazards); <strong>F1</strong> = harmonic mean of P and R; <strong>Err</strong> = parse or
+      execution errors. <strong>Block</strong> scores each tool&apos;s default CI fail gate;{' '}
+      <strong>Any</strong> counts warnings and advisories too. See all 7 tool runs, caveats, and
+      reproduction scripts on the <a href={withBase('/benchmarks/')}>full Benchmarks page</a>.
     </p>
   </section>
 )}
