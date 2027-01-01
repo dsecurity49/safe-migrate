@@ -5,6 +5,7 @@ import { bracketMatching, syntaxHighlighting, HighlightStyle } from '@codemirror
 import { sql, PostgreSQL } from '@codemirror/lang-sql';
 import { tags } from '@lezer/highlight';
 import { decodeShareHash, encodeShareHash } from '../lib/share-url';
+import { bindTablistKeyboard, syncTabSelection } from '../lib/tabs';
 
 interface BootstrapData {
   baseUrl: string;
@@ -220,9 +221,15 @@ function initPlayground() {
     const pgLine = `assume_pg_version = ${currentPgVersion() * 10000}`;
     const custom = currentConfigToml().trim();
     if (!custom) return `${pgLine}\n`;
-    const pgKeyRe = /^\s*(?:assume_pg_version|"assume_pg_version"|'assume_pg_version')\s*=/m;
-    if (pgKeyRe.test(custom)) {
-      return `${custom.replace(/^\s*(?:assume_pg_version|"assume_pg_version"|'assume_pg_version')\s*=.*$/m, pgLine)}\n`;
+    const lines = custom.split(/\r?\n/);
+    const pgKeyRe = /^\s*(?:assume_pg_version|"assume_pg_version"|'assume_pg_version')\s*=/;
+    const tableHeaderRe = /^\s*\[/;
+    for (let i = 0; i < lines.length; i++) {
+      if (tableHeaderRe.test(lines[i])) break;
+      if (pgKeyRe.test(lines[i])) {
+        lines[i] = pgLine;
+        return `${lines.join('\n')}\n`;
+      }
     }
     return `${pgLine}\n${custom}\n`;
   }
@@ -238,19 +245,19 @@ function initPlayground() {
   }
 
   // Output tab switcher
-  const tabBtns = document.querySelectorAll<HTMLButtonElement>('[data-pg-tab]');
-  const tabPanels = document.querySelectorAll<HTMLElement>('[data-pg-panel]');
-  tabBtns.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const target = btn.getAttribute('data-pg-tab');
-      tabBtns.forEach((b) =>
-        b.setAttribute('aria-selected', b.getAttribute('data-pg-tab') === target ? 'true' : 'false')
-      );
-      tabPanels.forEach((p) => {
-        p.hidden = p.getAttribute('data-pg-panel') !== target;
-      });
+  const tabBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-pg-tab]'));
+  const tabPanels = Array.from(document.querySelectorAll<HTMLElement>('[data-pg-panel]'));
+  function activateOutputTab(btn: HTMLButtonElement) {
+    const target = btn.getAttribute('data-pg-tab');
+    syncTabSelection(tabBtns, btn);
+    tabPanels.forEach((p) => {
+      p.hidden = p.getAttribute('data-pg-panel') !== target;
     });
+  }
+  tabBtns.forEach((btn) => {
+    btn.addEventListener('click', () => activateOutputTab(btn));
   });
+  bindTablistKeyboard(tabBtns, activateOutputTab);
 
   function renderResponse(res: AnalyzeResponse, elapsedMs: number) {
     lastResponse = res;
@@ -312,7 +319,7 @@ function initPlayground() {
           const ruleId = v.rule_id || 'rule';
           const link = document.createElement('a');
           link.className = 'mono pg-rule-link';
-          link.href = `${bootstrap.baseUrl}rules/${ruleId}/`;
+          link.href = `${bootstrap.baseUrl}rules/${encodeURIComponent(ruleId)}/`;
           link.textContent = ruleId;
           top.appendChild(link);
 
@@ -410,13 +417,87 @@ function initPlayground() {
     verdictPanel.appendChild(p);
   }
 
-  // Dedicated Web Worker for WASM
-  const worker = new Worker(new URL('./playground-worker.ts', import.meta.url), {
-    type: 'module',
-  });
+  // Dedicated Web Worker for WASM (with respawn on crash)
+  let worker: Worker | null = null;
+  let workerCrashed = false;
+
+  function renderWorkerCrash(message: string) {
+    renderError(message);
+    if (!verdictPanel) return;
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'control-btn';
+    retryBtn.textContent = 'Restart analyzer';
+    retryBtn.addEventListener('click', () => {
+      spawnWorker();
+    });
+    verdictPanel.appendChild(retryBtn);
+  }
+
+  function spawnWorker() {
+    if (worker) {
+      worker.terminate();
+      worker = null;
+    }
+    workerReady = false;
+    workerCrashed = false;
+    setStatus('Loading WebAssembly analyzer...');
+
+    const nextWorker = new Worker(new URL('./playground-worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    worker = nextWorker;
+
+    nextWorker.addEventListener('message', (event) => {
+      if (nextWorker !== worker) return;
+      const msg = event.data;
+      if (msg.type === 'ready') {
+        workerReady = true;
+        setStatus(`WASM v${msg.version} ready · 0 bytes uploaded`);
+        dispatchAnalyze();
+        return;
+      }
+      if (msg.type === 'init-error') {
+        workerReady = false;
+        setStatus('WASM module not built in this preview');
+        renderError(msg.message);
+        return;
+      }
+      if (msg.type === 'result' && msg.id === latestDispatchedId) {
+        renderResponse(msg.response as AnalyzeResponse, Number(msg.elapsedMs || 0));
+        return;
+      }
+      if (msg.type === 'error' && msg.id === latestDispatchedId) {
+        renderError(String(msg.message || 'Analysis failed.'));
+      }
+    });
+
+    nextWorker.addEventListener('error', (event) => {
+      if (nextWorker !== worker) return;
+      event.preventDefault();
+      workerReady = false;
+      workerCrashed = true;
+      setStatus('Analyzer worker crashed');
+      renderWorkerCrash(
+        event.message || 'The WebAssembly analyzer worker encountered an unexpected error.'
+      );
+    });
+
+    nextWorker.addEventListener('messageerror', () => {
+      if (nextWorker !== worker) return;
+      setStatus('Analyzer worker communication error');
+      renderError('Failed to decode response from the WebAssembly analyzer worker.');
+    });
+
+    nextWorker.postMessage({ type: 'init', baseUrl: bootstrap.baseUrl });
+  }
 
   function dispatchAnalyze() {
-    if (!workerReady) return;
+    if (workerCrashed) {
+      spawnWorker();
+      return;
+    }
+    if (!workerReady || !worker) return;
     requestCounter += 1;
     latestDispatchedId = requestCounter;
     syncCommandStrip();
@@ -452,43 +533,6 @@ function initPlayground() {
     }, delayMs);
   }
 
-  worker.addEventListener('message', (event) => {
-    const msg = event.data;
-    if (msg.type === 'ready') {
-      workerReady = true;
-      setStatus(`WASM v${msg.version} ready · 0 bytes uploaded`);
-      dispatchAnalyze();
-      return;
-    }
-    if (msg.type === 'init-error') {
-      workerReady = false;
-      setStatus('WASM module not built in this preview');
-      renderError(msg.message);
-      return;
-    }
-    if (msg.type === 'result' && msg.id === latestDispatchedId) {
-      renderResponse(msg.response as AnalyzeResponse, Number(msg.elapsedMs || 0));
-      return;
-    }
-    if (msg.type === 'error' && msg.id === latestDispatchedId) {
-      renderError(String(msg.message || 'Analysis failed.'));
-    }
-  });
-
-  worker.addEventListener('error', (event) => {
-    event.preventDefault();
-    workerReady = false;
-    setStatus('Analyzer worker crashed; reload to retry');
-    renderError(
-      event.message || 'The WebAssembly analyzer worker encountered an unexpected error.'
-    );
-  });
-
-  worker.addEventListener('messageerror', () => {
-    setStatus('Analyzer worker communication error');
-    renderError('Failed to decode response from the WebAssembly analyzer worker.');
-  });
-
   // Load initial state from #v1: hash or query params
   async function hydrateFromUrl() {
     const hash = window.location.hash;
@@ -513,7 +557,7 @@ function initPlayground() {
     if (ruleId && bootstrap.rules[ruleId]) {
       setEditorSql(bootstrap.rules[ruleId].sql);
       currentFilename = `${ruleId}.sql`;
-      if (presetSelect) presetSelect.value = 'rules_catalog';
+      setSelectIfValid(presetSelect, 'rules_catalog');
       return;
     }
 
@@ -534,19 +578,27 @@ function initPlayground() {
   configInput?.addEventListener('input', () => scheduleAnalyze(160));
 
   // Local .sql file drop & picker (FileReader, 0 bytes uploaded)
+  let fileReadSeq = 0;
+
   function loadSqlFile(file: File) {
     if (file.size > 512 * 1024) {
       setStatus('File is larger than 512 KB; please run the CLI locally for very large files.');
       return;
     }
+    const seq = ++fileReadSeq;
     const reader = new FileReader();
     reader.onload = () => {
+      if (seq !== fileReadSeq) return;
       if (typeof reader.result === 'string') {
         currentFilename = file.name || 'migration.sql';
         setEditorSql(reader.result);
         setStatus(`Loaded ${currentFilename} locally (0 bytes uploaded)`);
         scheduleAnalyze(0);
       }
+    };
+    reader.onerror = () => {
+      if (seq !== fileReadSeq) return;
+      setStatus(`Failed to read ${file.name || 'file'}.`);
     };
     reader.readAsText(file);
   }
@@ -619,9 +671,18 @@ function initPlayground() {
     }
   });
 
+  window.addEventListener('pagehide', (event) => {
+    if (event.persisted) return;
+    if (worker) {
+      worker.terminate();
+      worker = null;
+    }
+    view.destroy();
+  });
+
   hydrateFromUrl().finally(() => {
     syncCommandStrip();
-    worker.postMessage({ type: 'init', baseUrl: bootstrap.baseUrl });
+    spawnWorker();
   });
 }
 

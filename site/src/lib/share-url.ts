@@ -152,7 +152,7 @@ export async function decodeShareHash(hash: string): Promise<SharePayload | null
   }
   const preset = typeof raw.preset === 'string' && raw.preset.trim() ? raw.preset : 'demo_10m';
   const pgVersion =
-    typeof raw.pg_version === 'number' && raw.pg_version >= 14 && raw.pg_version <= 19
+    typeof raw.pg_version === 'number' && Number.isInteger(raw.pg_version) && raw.pg_version >= 14 && raw.pg_version <= 19
       ? raw.pg_version
       : 16;
   const configToml = typeof raw.config_toml === 'string' ? raw.config_toml : undefined;

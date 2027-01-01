@@ -37,8 +37,9 @@ assert.equal(
   withBase('https://github.com/dsecurity49/safe-migrate'),
   'https://github.com/dsecurity49/safe-migrate'
 );
+assert.equal(withBase('//cdn.example.com/app.js'), '//cdn.example.com/app.js');
 
 // absoluteUrl uses SITE_ORIGIN + withBase
 assert.equal(absoluteUrl('/rules/table-lock.md'), 'https://dsecurity49.github.io/safe-migrate/rules/table-lock.md');
 
-console.log('withBase path checks passed (13/13)');
+console.log('withBase path checks passed (14/14)');

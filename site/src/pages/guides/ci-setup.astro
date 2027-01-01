@@ -136,27 +136,36 @@ const prompts = {
     <div class="tab-bar" role="tablist" aria-label="CI setup tiers">
       <button
         type="button"
+        id="ci-tab-preview"
         class="tab-btn"
         role="tab"
         aria-selected="true"
+        aria-controls="ci-panel-preview"
+        tabindex="0"
         data-ci-tab="preview"
       >
         1. 15-Second Preview (No DB)
       </button>
       <button
         type="button"
+        id="ci-tab-private"
         class="tab-btn"
         role="tab"
         aria-selected="false"
+        aria-controls="ci-panel-private"
+        tabindex="-1"
         data-ci-tab="private"
       >
         2. Simple Private Repo
       </button>
       <button
         type="button"
+        id="ci-tab-zerotrust"
         class="tab-btn"
         role="tab"
         aria-selected="false"
+        aria-controls="ci-panel-zerotrust"
+        tabindex="-1"
         data-ci-tab="zerotrust"
       >
         3. Production Zero-Trust
@@ -177,7 +186,7 @@ const prompts = {
       </button>
     </div>
 
-    <div class="tab-panel" data-ci-panel="preview">
+    <div id="ci-panel-preview" class="tab-panel" role="tabpanel" aria-labelledby="ci-tab-preview" data-ci-panel="preview">
       <p>
         Needs no secrets and no database connection. Setting <code>no-cache: 'true'</code> and{' '}
         <code>advisory: 'true'</code> writes findings to the GitHub Actions job summary and
@@ -187,7 +196,7 @@ const prompts = {
       <CodeBlock code={tier1Workflow} lang="yaml" label=".github/workflows/safe-migrate.yml" />
     </div>
 
-    <div class="tab-panel" data-ci-panel="private" hidden>
+    <div id="ci-panel-private" class="tab-panel" role="tabpanel" aria-labelledby="ci-tab-private" data-ci-panel="private" hidden>
       <p>
         Works for private repositories where committing a plaintext <code>.safe-migrate.cache</code>{' '}
         is fine. Set <code>encrypted-cache: 'false'</code> explicitly.
@@ -195,7 +204,7 @@ const prompts = {
       <CodeBlock code={tier2Workflow} lang="yaml" label=".github/workflows/safe-migrate.yml" />
     </div>
 
-    <div class="tab-panel" data-ci-panel="zerotrust" hidden>
+    <div id="ci-panel-zerotrust" class="tab-panel" role="tabpanel" aria-labelledby="ci-tab-zerotrust" data-ci-panel="zerotrust" hidden>
       <p>
         Keeps database credentials out of pull requests. A scheduled job in the{' '}
         <code>safe-migrate-baseline</code> environment refreshes the encrypted snapshot, and PR
@@ -341,6 +350,8 @@ const prompts = {
 </style>
 
 <script>
+  import { bindTablistKeyboard, syncTabSelection } from '../../lib/tabs';
+
   const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-ci-tab]'));
   const panels = Array.from(document.querySelectorAll<HTMLElement>('[data-ci-panel]'));
   const promptBtn = document.getElementById('ci-copy-prompt') as HTMLButtonElement | null;
@@ -350,17 +361,18 @@ const prompts = {
     ? JSON.parse(promptBtn.dataset.prompts)
     : {};
 
-  for (const tab of tabs) {
-    tab.addEventListener('click', () => {
-      activeTier = tab.dataset.ciTab || 'preview';
-      for (const t of tabs) {
-        t.setAttribute('aria-selected', String(t === tab));
-      }
-      for (const p of panels) {
-        p.hidden = p.dataset.ciPanel !== activeTier;
-      }
-    });
+  function activateTab(tab: HTMLButtonElement) {
+    activeTier = tab.dataset.ciTab || 'preview';
+    syncTabSelection(tabs, tab);
+    for (const p of panels) {
+      p.hidden = p.dataset.ciPanel !== activeTier;
+    }
   }
+
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => activateTab(tab));
+  }
+  bindTablistKeyboard(tabs, activateTab);
 
   promptBtn?.addEventListener('click', async () => {
     const text = promptMap[activeTier] || promptMap.preview || '';

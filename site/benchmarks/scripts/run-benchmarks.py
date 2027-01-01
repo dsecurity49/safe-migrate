@@ -47,10 +47,13 @@ PG_PORTS = {
 }
 
 _SQL_STRIP_RE = re.compile(
-    r"--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'",
+    r"--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'|\$([A-Za-z_][A-Za-z0-9_]*|)\$.*?\$\1\$",
     re.DOTALL,
 )
-_TXN_END_RE = re.compile(r"\b(?:COMMIT|END|ROLLBACK)\b", re.IGNORECASE)
+_TXN_END_RE = re.compile(
+    r"\b(?:COMMIT|END|ROLLBACK(?!\s+(?:WORK\s+|TRANSACTION\s+)?TO\b))\b",
+    re.IGNORECASE,
+)
 
 
 def run_cmd(cmd: list[str], env: dict[str, str] | None = None, timeout: int = 20) -> tuple[int, str, str, float]:

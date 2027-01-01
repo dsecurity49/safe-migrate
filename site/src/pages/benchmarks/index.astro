@@ -130,7 +130,8 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
             errors (<code>TP / unsafe_cases</code>) is also stored in <code>results.json</code>.{' '}
             <code>Eugene (trace)</code> executes inside a transaction, so non-transactional
             statements (<code>CONCURRENTLY</code>, <code>VACUUM</code>, <code>DROP DATABASE</code>)
-            register as 61–62 execution errors. <code>MigrationPilot</code> records 4 parser errors
+            register as 61–62 execution errors, and <code>Eugene (lint)</code> records 1 error on PG
+            19. <code>MigrationPilot</code> records 4 parser errors
             on PG 18 and 6 on PG 19 for newer syntax (<code>NOT NULL NOT VALID</code>,{' '}
             <code>VIRTUAL</code> generated columns, <code>FOR ALL SEQUENCES</code>).
           </li>

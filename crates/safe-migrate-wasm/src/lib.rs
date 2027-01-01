@@ -403,4 +403,31 @@ mod tests {
         assert_eq!(cfg_with_explicit.stale_stats_days(), 14);
         assert_eq!(cfg_with_explicit.assumed_postgres_version(), Some(150_000));
     }
+
+    #[test]
+    fn analyze_request_handles_malformed_json_unknown_preset_and_empty_filename() {
+        let bad_json = analyze_request_json("{not valid json");
+        assert!(bad_json.is_err());
+
+        let unknown_preset = analyze_request_json(
+            &json!({
+                "sql": "SELECT 1;",
+                "preset": "nonexistent_preset"
+            })
+            .to_string(),
+        );
+        assert!(unknown_preset.is_err());
+
+        let empty_filename = run_analyze(json!({
+            "sql": "ALTER TABLE orders ADD COLUMN note text;",
+            "filename": "   ",
+            "preset": "none"
+        }));
+        assert!(
+            empty_filename["markdown"]
+                .as_str()
+                .unwrap_or("")
+                .contains("migration.sql")
+        );
+    }
 }

@@ -64,13 +64,13 @@ const exampleToml = `framework = "prisma"
       </table>
     </div>
 
-    <h2>Auto-Detected Directory Layouts (8)</h2>
+    <h2>Auto-Detected Directory Layouts (7)</h2>
     <p>
       <code>safe-migrate lint-chain -d &lt;dir&gt;</code> automatically detects and orders flat
       numeric/timestamped SQL, Flyway <code>V&lt;version&gt;__*.sql</code> (numeric version sort),
       Prisma <code>&lt;dir&gt;/migration.sql</code>, Diesel <code>&lt;dir&gt;/up.sql</code>,
-      Drizzle, Supabase, SQLx <code>.up.sql</code>, and golang-migrate <code>.up.sql</code>{' '}
-      directories while skipping rollback <code>down.sql</code> files.
+      Drizzle, Supabase, and golang-migrate <code>.up.sql</code> directories (skipping rollback
+      files in Diesel, Flyway, and golang-migrate layouts).
     </p>
   </article>
 </BaseLayout>

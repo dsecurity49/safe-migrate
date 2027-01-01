@@ -154,16 +154,52 @@ const bootstrapPayload = JSON.stringify({
       <div class="pg-pane pg-output-pane">
         <div class="pg-output-bar">
           <div class="pg-tabs" role="tablist" aria-label="Analysis output views">
-            <button type="button" class="pg-tab" role="tab" aria-selected="true" data-pg-tab="verdict">
+            <button
+              type="button"
+              id="pg-tab-verdict"
+              class="pg-tab"
+              role="tab"
+              aria-selected="true"
+              aria-controls="pg-panel-verdict"
+              tabindex="0"
+              data-pg-tab="verdict"
+            >
               Verdict &amp; Recipe
             </button>
-            <button type="button" class="pg-tab" role="tab" aria-selected="false" data-pg-tab="json">
+            <button
+              type="button"
+              id="pg-tab-json"
+              class="pg-tab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="pg-panel-json"
+              tabindex="-1"
+              data-pg-tab="json"
+            >
               JSON v3
             </button>
-            <button type="button" class="pg-tab" role="tab" aria-selected="false" data-pg-tab="markdown">
+            <button
+              type="button"
+              id="pg-tab-markdown"
+              class="pg-tab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="pg-panel-markdown"
+              tabindex="-1"
+              data-pg-tab="markdown"
+            >
               Markdown PR
             </button>
-            <button type="button" class="pg-tab" role="tab" aria-selected="false" data-pg-tab="not-evaluated">
+            <button
+              type="button"
+              id="pg-tab-not-evaluated"
+              class="pg-tab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="pg-panel-not-evaluated"
+              tabindex="-1"
+              data-pg-tab="not-evaluated"
+            >
               Checks not evaluated
             </button>
           </div>
@@ -171,12 +207,12 @@ const bootstrapPayload = JSON.stringify({
         </div>
 
         <div class="pg-output-body">
-          <div id="pg-panel-verdict" data-pg-panel="verdict">
+          <div id="pg-panel-verdict" role="tabpanel" aria-labelledby="pg-tab-verdict" data-pg-panel="verdict">
             <p class="pg-empty">Waiting for analyzer...</p>
           </div>
-          <div id="pg-panel-json" data-pg-panel="json" hidden></div>
-          <div id="pg-panel-markdown" data-pg-panel="markdown" hidden></div>
-          <div id="pg-panel-not-evaluated" data-pg-panel="not-evaluated" hidden></div>
+          <div id="pg-panel-json" role="tabpanel" aria-labelledby="pg-tab-json" data-pg-panel="json" hidden></div>
+          <div id="pg-panel-markdown" role="tabpanel" aria-labelledby="pg-tab-markdown" data-pg-panel="markdown" hidden></div>
+          <div id="pg-panel-not-evaluated" role="tabpanel" aria-labelledby="pg-tab-not-evaluated" data-pg-panel="not-evaluated" hidden></div>
         </div>
       </div>
     </div>

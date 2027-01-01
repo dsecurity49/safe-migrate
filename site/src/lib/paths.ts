@@ -17,6 +17,7 @@ export function withBase(input: string, base: string = BASE_PATH): string {
     input.startsWith('#') ||
     input.startsWith('http://') ||
     input.startsWith('https://') ||
+    input.startsWith('//') ||
     input.startsWith('mailto:')
   ) {
     return input;

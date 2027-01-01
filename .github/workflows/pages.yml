@@ -72,14 +72,13 @@ jobs:
             --lib
 
           WASM_IN="crates/safe-migrate-wasm/target/wasm32-unknown-unknown/release/safe_migrate_wasm.wasm"
-          HASH=$(sha256sum "$WASM_IN" | cut -c1-12)
-          OUT_DIR="site/public/wasm/$HASH"
+          STAGE_DIR="site/public/wasm/_stage"
           rm -rf site/public/wasm
-          mkdir -p "$OUT_DIR"
+          mkdir -p "$STAGE_DIR"
 
           wasm-bindgen \
             --target web \
-            --out-dir "$OUT_DIR" \
+            --out-dir "$STAGE_DIR" \
             "$WASM_IN"
 
           wasm-opt -Oz \
@@ -89,8 +88,11 @@ jobs:
             --enable-multivalue \
             --enable-mutable-globals \
             --enable-sign-ext \
-            -o "$OUT_DIR/safe_migrate_wasm_bg.wasm" \
-            "$OUT_DIR/safe_migrate_wasm_bg.wasm"
+            -o "$STAGE_DIR/safe_migrate_wasm_bg.wasm" \
+            "$STAGE_DIR/safe_migrate_wasm_bg.wasm"
+
+          HASH=$(cat "$STAGE_DIR/safe_migrate_wasm_bg.wasm" "$STAGE_DIR/safe_migrate_wasm.js" | sha256sum | cut -c1-12)
+          mv "$STAGE_DIR" "site/public/wasm/$HASH"
 
           printf '{"js":"%s/safe_migrate_wasm.js","wasm":"%s/safe_migrate_wasm_bg.wasm"}\n' \
             "$HASH" "$HASH" > site/public/wasm/manifest.json

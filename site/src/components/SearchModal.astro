@@ -206,6 +206,11 @@ const pagefindBase = withBase('/');
 
   function openSearch() {
     if (!dialog) return;
+    const mobileNav = document.getElementById('mobile-nav-dialog') as HTMLDialogElement | null;
+    if (mobileNav?.open) {
+      mobileNav.close();
+    }
+    setActiveOption(-1);
     if (!dialog.open) {
       dialog.showModal();
     }

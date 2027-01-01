@@ -159,21 +159,57 @@ const setupPrompt = `Read ${llmsUrl}. Install safe-migrate if missing, configure
 
     <h2>Coding Agent Hooks (4-Tab Setup)</h2>
     <div class="tab-bar" role="tablist" aria-label="Coding agent hook setup">
-      <button type="button" class="tab-btn" role="tab" aria-selected="true" data-agent-tab="claude">
+      <button
+        type="button"
+        id="agent-tab-claude"
+        class="tab-btn"
+        role="tab"
+        aria-selected="true"
+        aria-controls="agent-panel-claude"
+        tabindex="0"
+        data-agent-tab="claude"
+      >
         Claude Code
       </button>
-      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-agent-tab="cursor">
+      <button
+        type="button"
+        id="agent-tab-cursor"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="agent-panel-cursor"
+        tabindex="-1"
+        data-agent-tab="cursor"
+      >
         Cursor (.mdc)
       </button>
-      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-agent-tab="copilot">
+      <button
+        type="button"
+        id="agent-tab-copilot"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="agent-panel-copilot"
+        tabindex="-1"
+        data-agent-tab="copilot"
+      >
         GitHub Copilot
       </button>
-      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-agent-tab="agents">
+      <button
+        type="button"
+        id="agent-tab-agents"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="agent-panel-agents"
+        tabindex="-1"
+        data-agent-tab="agents"
+      >
         AGENTS.md
       </button>
     </div>
 
-    <div class="tab-panel" data-agent-panel="claude">
+    <div id="agent-panel-claude" class="tab-panel" role="tabpanel" aria-labelledby="agent-tab-claude" data-agent-panel="claude">
       <p>
         Claude Code uses different protocols for <code>PostToolUse</code> (stderr feedback + exit{' '}
         <code>2</code>) and <code>PreToolUse</code> (stdout JSON{' '}
@@ -193,7 +229,7 @@ const setupPrompt = `Read ${llmsUrl}. Install safe-migrate if missing, configure
       />
     </div>
 
-    <div class="tab-panel" data-agent-panel="cursor" hidden>
+    <div id="agent-panel-cursor" class="tab-panel" role="tabpanel" aria-labelledby="agent-tab-cursor" data-agent-panel="cursor" hidden>
       <div class="callout callout-warn">
         <p class="callout-title">Cursor file placement gotcha</p>
         <p>
@@ -210,7 +246,7 @@ const setupPrompt = `Read ${llmsUrl}. Install safe-migrate if missing, configure
       />
     </div>
 
-    <div class="tab-panel" data-agent-panel="copilot" hidden>
+    <div id="agent-panel-copilot" class="tab-panel" role="tabpanel" aria-labelledby="agent-tab-copilot" data-agent-panel="copilot" hidden>
       <CodeBlock
         code={copilotInstructions}
         lang="markdown"
@@ -218,28 +254,31 @@ const setupPrompt = `Read ${llmsUrl}. Install safe-migrate if missing, configure
       />
     </div>
 
-    <div class="tab-panel" data-agent-panel="agents" hidden>
+    <div id="agent-panel-agents" class="tab-panel" role="tabpanel" aria-labelledby="agent-tab-agents" data-agent-panel="agents" hidden>
       <CodeBlock code={agentsMd} lang="markdown" label="AGENTS.md" />
     </div>
   </article>
 </BaseLayout>
 
 <script>
+  import { bindTablistKeyboard, syncTabSelection } from '../../lib/tabs';
+
   const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-agent-tab]'));
   const panels = Array.from(document.querySelectorAll<HTMLElement>('[data-agent-panel]'));
   const promptBtn = document.getElementById('local-copy-prompt') as HTMLButtonElement | null;
 
-  for (const tab of tabs) {
-    tab.addEventListener('click', () => {
-      const target = tab.dataset.agentTab || 'claude';
-      for (const t of tabs) {
-        t.setAttribute('aria-selected', String(t === tab));
-      }
-      for (const p of panels) {
-        p.hidden = p.dataset.agentPanel !== target;
-      }
-    });
+  function activateTab(tab: HTMLButtonElement) {
+    const target = tab.dataset.agentTab || 'claude';
+    syncTabSelection(tabs, tab);
+    for (const p of panels) {
+      p.hidden = p.dataset.agentPanel !== target;
+    }
   }
+
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => activateTab(tab));
+  }
+  bindTablistKeyboard(tabs, activateTab);
 
   promptBtn?.addEventListener('click', async () => {
     const text = promptBtn.dataset.prompt || '';

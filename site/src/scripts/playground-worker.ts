@@ -32,8 +32,13 @@ async function resolveWasmEntryUrl(baseUrl: string): Promise<string> {
     const res = await fetch(manifestUrl, { cache: 'no-cache' });
     if (res.ok) {
       const data = (await res.json()) as { js?: string };
-      if (typeof data.js === 'string' && data.js.trim()) {
-        return new URL(`${normalized}wasm/${data.js}`, self.location.origin).toString();
+      const jsPath = typeof data.js === 'string' ? data.js.trim() : '';
+      if (
+        jsPath &&
+        /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.js$/.test(jsPath) &&
+        !jsPath.split('/').includes('..')
+      ) {
+        return new URL(`${normalized}wasm/${jsPath}`, self.location.origin).toString();
       }
     }
   } catch {

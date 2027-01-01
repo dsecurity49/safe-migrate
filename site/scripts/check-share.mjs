@@ -250,4 +250,18 @@ let passed = 0;
   }
 }
 
+// 7. Non-integer pg_version falls back to 16
+{
+  const rawJson = JSON.stringify({ sql: 'SELECT 1;', preset: 'demo_10m', pg_version: 16.5 });
+  const compressed = await deflateRawBytes(new TextEncoder().encode(rawJson));
+  const b64 = Buffer.from(compressed)
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+  const decoded = await decodeShareHash(`#v1:${b64}`);
+  assert.equal(decoded?.pg_version, 16);
+  passed += 1;
+}
+
 console.log(`check-share.mjs: ${passed}/${passed} assertions passed`);

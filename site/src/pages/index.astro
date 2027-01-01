@@ -172,9 +172,12 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
           {installMethods.map((m, idx) => (
             <button
               type="button"
+              id={`install-tab-${m.id}`}
               class="install-tab"
               role="tab"
               aria-selected={idx === 0 ? 'true' : 'false'}
+              aria-controls="install-panel"
+              tabindex={idx === 0 ? 0 : -1}
               data-install-tab={m.id}
               data-cmd={m.cmd}
               data-note={m.note}
@@ -183,11 +186,17 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
             </button>
           ))}
         </div>
-        <div class="install-cmd-row">
-          <code id="install-cmd-code" class="mono install-cmd">{installMethods[0].cmd}</code>
-          <button type="button" id="install-copy-btn" class="control-btn">Copy</button>
+        <div
+          id="install-panel"
+          role="tabpanel"
+          aria-labelledby={`install-tab-${installMethods[0].id}`}
+        >
+          <div class="install-cmd-row">
+            <code id="install-cmd-code" class="mono install-cmd">{installMethods[0].cmd}</code>
+            <button type="button" id="install-copy-btn" class="control-btn">Copy</button>
+          </div>
+          <p id="install-cmd-note" class="install-note">{installMethods[0].note}</p>
         </div>
-        <p id="install-cmd-note" class="install-note">{installMethods[0].note}</p>
       </div>
 
       <div class="hero-links">
@@ -214,9 +223,12 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
             {heroData.scenarios.map((sc, idx) => (
               <button
                 type="button"
+                id={`wb-tab-${sc.id}`}
                 class="wb-tab"
                 role="tab"
                 aria-selected={idx === 0 ? 'true' : 'false'}
+                aria-controls="wb-panel"
+                tabindex={idx === 0 ? 0 : -1}
                 data-wb-scenario={sc.id}
               >
                 {sc.label}
@@ -256,7 +268,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
           </div>
         </div>
 
-        <div class="wb-grid">
+        <div id="wb-panel" class="wb-grid" role="tabpanel" aria-labelledby={`wb-tab-${defaultScenario.id}`}>
           <div class="wb-sql-pane">
             <div class="wb-pane-head">
               <span id="wb-filename" class="mono">{defaultScenario.filename}</span>
@@ -349,24 +361,51 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
       </div>
 
       <div class="ci-tabs" role="tablist" aria-label="CI rollout tiers">
-        <button type="button" class="wb-tab" role="tab" aria-selected="true" data-home-ci-tab="preview">
+        <button
+          type="button"
+          id="home-ci-tab-preview"
+          class="wb-tab"
+          role="tab"
+          aria-selected="true"
+          aria-controls="home-ci-panel-preview"
+          tabindex="0"
+          data-home-ci-tab="preview"
+        >
           1. 15-Second Preview
         </button>
-        <button type="button" class="wb-tab" role="tab" aria-selected="false" data-home-ci-tab="private">
+        <button
+          type="button"
+          id="home-ci-tab-private"
+          class="wb-tab"
+          role="tab"
+          aria-selected="false"
+          aria-controls="home-ci-panel-private"
+          tabindex="-1"
+          data-home-ci-tab="private"
+        >
           2. Private Repo Cache
         </button>
-        <button type="button" class="wb-tab" role="tab" aria-selected="false" data-home-ci-tab="prod">
+        <button
+          type="button"
+          id="home-ci-tab-prod"
+          class="wb-tab"
+          role="tab"
+          aria-selected="false"
+          aria-controls="home-ci-panel-prod"
+          tabindex="-1"
+          data-home-ci-tab="prod"
+        >
           3. Production Zero-Trust
         </button>
       </div>
 
-      <div data-home-ci-panel="preview">
+      <div id="home-ci-panel-preview" role="tabpanel" aria-labelledby="home-ci-tab-preview" data-home-ci-panel="preview">
         <CodeBlock code={ciPreviewYaml} lang="yaml" label=".github/workflows/safe-migrate-preview.yml" />
       </div>
-      <div data-home-ci-panel="private" hidden>
+      <div id="home-ci-panel-private" role="tabpanel" aria-labelledby="home-ci-tab-private" data-home-ci-panel="private" hidden>
         <CodeBlock code={ciPrivateYaml} lang="yaml" label=".github/workflows/safe-migrate.yml" />
       </div>
-      <div data-home-ci-panel="prod" hidden>
+      <div id="home-ci-panel-prod" role="tabpanel" aria-labelledby="home-ci-tab-prod" data-home-ci-panel="prod" hidden>
         <CodeBlock code={ciProdYaml} lang="bash" label="Bootstrap split sync + PR workflows" />
         <p class="ci-note">
           The scheduled sync job holds the read-only DB role in a protected environment and writes an
@@ -589,7 +628,6 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   }
 
   .wb-scenarios,
-  .wb-stops,
   .ci-tabs {
     display: flex;
     flex-wrap: wrap;
@@ -711,6 +749,20 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   .wb-slider:focus-visible::-webkit-slider-thumb {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+
+  .wb-slider:focus-visible::-moz-range-thumb {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  @media (pointer: coarse) {
+    .wb-tick {
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
   }
 
   .wb-slider-ticks {

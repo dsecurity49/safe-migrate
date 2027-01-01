@@ -1,3 +1,5 @@
+import { bindTablistKeyboard, syncTabSelection } from '../lib/tabs';
+
 interface ViolationSummary {
   rule_id: string;
   tier: string;
@@ -57,20 +59,17 @@ function tierBadgeClass(tier: string): string {
 
 function initInstallBar() {
   const STORAGE_KEY = 'safe-migrate-install-tab';
-  const tabs = document.querySelectorAll<HTMLButtonElement>('[data-install-tab]');
+  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-install-tab]'));
+  const panelEl = document.getElementById('install-panel');
   const codeEl = document.getElementById('install-cmd-code') as HTMLElement | null;
   const noteEl = document.getElementById('install-cmd-note') as HTMLElement | null;
   const copyBtn = document.getElementById('install-copy-btn') as HTMLButtonElement | null;
   if (!tabs.length || !codeEl) return;
 
   function selectTab(id: string) {
-    let matched: HTMLButtonElement | null = null;
-    tabs.forEach((btn) => {
-      const isActive = btn.getAttribute('data-install-tab') === id;
-      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
-      if (isActive) matched = btn;
-    });
-    const target = matched || tabs[0];
+    const target = tabs.find((btn) => btn.getAttribute('data-install-tab') === id) || tabs[0];
+    syncTabSelection(tabs, target);
+    if (panelEl && target.id) panelEl.setAttribute('aria-labelledby', target.id);
     const cmd = target.getAttribute('data-cmd') || '';
     const note = target.getAttribute('data-note') || '';
     codeEl!.textContent = cmd;
@@ -96,6 +95,9 @@ function initInstallBar() {
       selectTab(btn.getAttribute('data-install-tab') || 'npx');
     });
   });
+  bindTablistKeyboard(tabs, (tab) => {
+    selectTab(tab.getAttribute('data-install-tab') || 'npx');
+  });
 
   copyBtn?.addEventListener('click', async () => {
     const text = codeEl.textContent || '';
@@ -115,24 +117,22 @@ function initInstallBar() {
 }
 
 function initCiTabs() {
-  const tabs = document.querySelectorAll<HTMLButtonElement>('[data-home-ci-tab]');
-  const panels = document.querySelectorAll<HTMLElement>('[data-home-ci-panel]');
+  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-home-ci-tab]'));
+  const panels = Array.from(document.querySelectorAll<HTMLElement>('[data-home-ci-panel]'));
   if (!tabs.length) return;
 
-  tabs.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const target = btn.getAttribute('data-home-ci-tab');
-      tabs.forEach((b) =>
-        b.setAttribute(
-          'aria-selected',
-          b.getAttribute('data-home-ci-tab') === target ? 'true' : 'false'
-        )
-      );
-      panels.forEach((p) => {
-        p.hidden = p.getAttribute('data-home-ci-panel') !== target;
-      });
+  function activate(btn: HTMLButtonElement) {
+    const target = btn.getAttribute('data-home-ci-tab');
+    syncTabSelection(tabs, btn);
+    panels.forEach((p) => {
+      p.hidden = p.getAttribute('data-home-ci-panel') !== target;
     });
+  }
+
+  tabs.forEach((btn) => {
+    btn.addEventListener('click', () => activate(btn));
   });
+  bindTablistKeyboard(tabs, activate);
 }
 
 function initHeroWorkbench() {
@@ -142,7 +142,8 @@ function initHeroWorkbench() {
   const data = JSON.parse(dataEl.textContent || '{}') as HeroPayload;
   if (!Array.isArray(data.scenarios) || data.scenarios.length === 0) return;
 
-  const scenarioBtns = document.querySelectorAll<HTMLButtonElement>('[data-wb-scenario]');
+  const scenarioBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-wb-scenario]'));
+  const wbPanel = document.getElementById('wb-panel');
   const stopBtns = document.querySelectorAll<HTMLButtonElement>('[data-wb-stop]');
   const rowSlider = document.getElementById('wb-row-slider') as HTMLInputElement | null;
   const sliderValueEl = document.getElementById('wb-slider-value') as HTMLElement | null;
@@ -165,12 +166,15 @@ function initHeroWorkbench() {
     const scenario = data.scenarios.find((s) => s.id === activeScenarioId) || data.scenarios[0];
     const run = scenario.runs[activeStopId] || scenario.runs.demo_10m;
 
-    scenarioBtns.forEach((btn) => {
-      btn.setAttribute(
-        'aria-selected',
-        btn.getAttribute('data-wb-scenario') === scenario.id ? 'true' : 'false'
-      );
-    });
+    const activeScenarioBtn =
+      scenarioBtns.find((btn) => btn.getAttribute('data-wb-scenario') === scenario.id) ||
+      scenarioBtns[0];
+    if (activeScenarioBtn) {
+      syncTabSelection(scenarioBtns, activeScenarioBtn);
+      if (wbPanel && activeScenarioBtn.id) {
+        wbPanel.setAttribute('aria-labelledby', activeScenarioBtn.id);
+      }
+    }
     const stopIdx = Math.max(
       0,
       data.stops.findIndex((s) => s.id === activeStopId)
@@ -251,7 +255,7 @@ function initHeroWorkbench() {
 
           const ruleLink = document.createElement('a');
           ruleLink.className = 'mono wb-rule-link';
-          ruleLink.href = `${data.baseUrl}rules/${v.rule_id}/`;
+          ruleLink.href = `${data.baseUrl}rules/${encodeURIComponent(v.rule_id)}/`;
           ruleLink.textContent = v.rule_id;
           row.appendChild(ruleLink);
 
@@ -281,6 +285,10 @@ function initHeroWorkbench() {
       activeScenarioId = btn.getAttribute('data-wb-scenario') || activeScenarioId;
       render();
     });
+  });
+  bindTablistKeyboard(scenarioBtns, (btn) => {
+    activeScenarioId = btn.getAttribute('data-wb-scenario') || activeScenarioId;
+    render();
   });
 
   rowSlider?.addEventListener('input', () => {
