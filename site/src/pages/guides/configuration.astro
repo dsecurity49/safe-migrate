@@ -66,8 +66,11 @@ disabled = false  # enable an opt-in rule`;
       </li>
       <li>
         <code>1</code>: operational error (bad TOML, unreadable or corrupt cache, wrong decryption
-        key, or failed sync). If no cache file exists yet, <code>safe-migrate</code> falls back to
-        no-cache analysis with reduced confidence rather than exiting <code>1</code>.
+        key, or failed sync). When encryption is disabled (or when <code>cache_encryption = true</code>{' '}
+        with a valid <code>SAFE_MIGRATE_CACHE_KEY</code>), a missing cache file falls back to
+        no-cache analysis with reduced confidence rather than exiting <code>1</code>; with{' '}
+        <code>cache_encryption = true</code> and a missing or malformed key, it exits{' '}
+        <code>1</code>.
       </li>
       <li>
         <code>2</code> (<span class="badge badge-halt">HALT</span>): at least one blocking Tier 1

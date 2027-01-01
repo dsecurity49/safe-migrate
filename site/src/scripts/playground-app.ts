@@ -220,8 +220,9 @@ function initPlayground() {
     const pgLine = `assume_pg_version = ${currentPgVersion() * 10000}`;
     const custom = currentConfigToml().trim();
     if (!custom) return `${pgLine}\n`;
-    if (/^\s*assume_pg_version\s*=/m.test(custom)) {
-      return `${custom.replace(/^\s*assume_pg_version\s*=.*$/m, pgLine)}\n`;
+    const pgKeyRe = /^\s*(?:assume_pg_version|"assume_pg_version"|'assume_pg_version')\s*=/m;
+    if (pgKeyRe.test(custom)) {
+      return `${custom.replace(/^\s*(?:assume_pg_version|"assume_pg_version"|'assume_pg_version')\s*=.*$/m, pgLine)}\n`;
     }
     return `${pgLine}\n${custom}\n`;
   }

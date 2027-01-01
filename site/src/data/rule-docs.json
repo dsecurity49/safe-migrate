@@ -605,11 +605,11 @@
       "Always Tier 1 (HALT) and enabled by default."
     ],
     "how_to_fix": [
-      "Coordinate DDL with subscribers first: add new columns on subscribers before the publisher, and remove columns/tables from publications before dropping them.",
+      "Coordinate DDL with subscribers first: add new columns on subscribers before the publisher, and when updating publication membership with ALTER PUBLICATION ... SET TABLE, list every existing table, schema, column list, and row filter so nothing gets dropped.",
       "Run ALTER SUBSCRIPTION ... REFRESH PUBLICATION on subscribers after membership changes."
     ],
     "unsafe_sql": "-- orders is published in app_pub:\nALTER TABLE orders DROP COLUMN shipping_region;",
-    "safe_sql": "-- Coordinate with subscribers or target non-replicated tables;\n-- if retiring a column, remove it from the publication column list first:\nALTER PUBLICATION app_pub SET TABLE orders (id, customer_id, status);"
+    "safe_sql": "-- app_pub currently publishes orders and payments.\n-- Preserve payments while removing shipping_region from orders' column list:\nALTER PUBLICATION app_pub SET TABLE\n  orders (id, customer_id, status),\n  payments;\n\n-- After subscribers refresh, drop the column safely:\nALTER TABLE orders DROP COLUMN shipping_region;"
   },
   "publication-row-filter-eviction": {
     "overview": "Dropping a column used in a PG 15+ publication row filter or column list either fails with 2BP01 or silently evicts the table under CASCADE.",
@@ -623,7 +623,7 @@
       "Only after the publication no longer references the old column or type, run your ALTER TABLE DROP COLUMN or TYPE change."
     ],
     "unsafe_sql": "-- app_pub publishes orders WHERE (region = 'us'):\nALTER TABLE orders DROP COLUMN region;",
-    "safe_sql": "-- Keep ALL existing publication members (e.g., payments) when updating orders:\nALTER PUBLICATION app_pub SET TABLE public.payments, public.orders;\n\n-- Now the column change won't break the publication row filter:\nALTER TABLE orders ALTER COLUMN status TYPE text;"
+    "safe_sql": "-- Keep ALL existing publication members (e.g., payments) when removing the row filter on orders:\nALTER PUBLICATION app_pub SET TABLE public.payments, public.orders;\n\n-- Now dropping region will not break or evict orders from app_pub:\nALTER TABLE orders DROP COLUMN region;"
   },
   "replica-identity-column-mismatch": {
     "overview": "On PG 15+, a publication's column list and row filter have to line up with the table's REPLICA IDENTITY if it publishes UPDATE or DELETE.",
@@ -693,7 +693,7 @@
       "On PG 19+, add FOR ALL SEQUENCES to the publication, or use UUIDs if you want zero sequence coordination."
     ],
     "unsafe_sql": "-- orders is published in app_pub (PG 14-18 does not replicate sequences):\nALTER TABLE orders ADD COLUMN invoice_seq serial;",
-    "safe_sql": "-- Prefer UUIDs or plan explicit setval() sync during cutover (or FOR ALL SEQUENCES on PG 19+):\nALTER TABLE orders ADD COLUMN invoice_ref uuid DEFAULT gen_random_uuid();"
+    "safe_sql": "-- Prefer UUIDs (staged so adding a volatile default does not rewrite existing rows),\n-- or plan an explicit setval() sync during cutover (or FOR ALL SEQUENCES on PG 19+):\nSET lock_timeout = '2s';\nALTER TABLE orders ADD COLUMN invoice_ref uuid;\nALTER TABLE orders\n  ALTER COLUMN invoice_ref SET DEFAULT gen_random_uuid();\n-- Backfill existing NULL values in separately committed batches."
   },
   "invalid-index-if-not-exists": {
     "overview": "CREATE INDEX IF NOT EXISTS silently skips an existing INVALID index and exits 0, leaving your table unindexed.",
@@ -749,7 +749,7 @@
       "If NULL means 'unset' and multiple rows can be unset, use a partial unique index (WHERE col IS NOT NULL) instead."
     ],
     "unsafe_sql": "CREATE UNIQUE INDEX CONCURRENTLY idx_users_external_id\n  ON users (external_id) NULLS NOT DISTINCT;",
-    "safe_sql": "-- Option A: partial unique index on non-null values (fast, non-blocking):\nCREATE UNIQUE INDEX CONCURRENTLY idx_orders_invoice_ref_not_null\n  ON orders (invoice_ref)\n  WHERE invoice_ref IS NOT NULL;\n\n-- Option B: if every row needs a value, backfill in batches first, then SET DEFAULT + NOT NULL:\n-- UPDATE orders SET invoice_ref = gen_random_uuid() WHERE invoice_ref IS NULL AND id BETWEEN 1 AND 10000;\n-- ALTER TABLE orders ALTER COLUMN invoice_ref SET DEFAULT gen_random_uuid();"
+    "safe_sql": "-- Option A: partial unique index on non-null values (fast, non-blocking):\nCREATE UNIQUE INDEX CONCURRENTLY idx_users_external_id_not_null\n  ON users (external_id)\n  WHERE external_id IS NOT NULL;\n\n-- Option B: if every row needs a value, backfill NULLs in batches first, then add NOT NULL + UNIQUE:\n-- UPDATE users SET external_id = gen_random_uuid()::text WHERE external_id IS NULL AND id BETWEEN 1 AND 10000;\n-- ALTER TABLE users ADD CONSTRAINT users_external_id_not_null CHECK (external_id IS NOT NULL) NOT VALID;"
   },
   "volatile-check-constraint": {
     "overview": "Putting now() or random() inside a CHECK constraint works today and then breaks pg_restore or unrelated row updates months later.",
@@ -1029,7 +1029,7 @@
       "Add a WHEN (...) guard so the trigger only fires when needed, benchmark it under realistic write load, or move non-critical work out of band."
     ],
     "unsafe_sql": "CREATE TRIGGER trg_orders_audit\n  AFTER INSERT OR UPDATE ON orders\n  FOR EACH ROW EXECUTE FUNCTION log_order_change();",
-    "safe_sql": "-- Split INSERT and UPDATE triggers so OLD is only referenced on UPDATE:\nCREATE TRIGGER trg_orders_audit_insert\n  AFTER INSERT ON orders\n  FOR EACH ROW\n  EXECUTE FUNCTION audit_order_change();\n\nCREATE TRIGGER trg_orders_audit_update\n  AFTER UPDATE OF status, total_cents ON orders\n  FOR EACH ROW\n  WHEN (OLD.status IS DISTINCT FROM NEW.status OR OLD.total_cents IS DISTINCT FROM NEW.total_cents)\n  EXECUTE FUNCTION audit_order_change();"
+    "safe_sql": "SET lock_timeout = '2s';\n\n-- Split INSERT and UPDATE triggers so OLD is only referenced on UPDATE:\nCREATE TRIGGER trg_orders_audit_insert\n  AFTER INSERT ON orders\n  FOR EACH ROW\n  EXECUTE FUNCTION audit_order_change();\n\nCREATE TRIGGER trg_orders_audit_update\n  AFTER UPDATE OF status, total_cents ON orders\n  FOR EACH ROW\n  WHEN (OLD.status IS DISTINCT FROM NEW.status OR OLD.total_cents IS DISTINCT FROM NEW.total_cents)\n  EXECUTE FUNCTION audit_order_change();"
   },
   "disable-autovacuum": {
     "overview": "Turning off autovacuum piles up dead-tuple bloat and won't stop Postgres from kicking off an uncancelable anti-wraparound vacuum later.",

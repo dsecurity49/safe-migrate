@@ -37,7 +37,7 @@ URL: ${absoluteUrl('/guides/ci-setup/')}
 
 1. **15-Second Preview (no DB):** \`no-cache: 'true'\`, \`changed-only: 'true'\`, \`advisory: 'true'\` with \`pull_request\` and \`merge_group\` triggers.
 2. **Simple Private Repo:** commit refreshed plaintext \`.safe-migrate.cache\` and set \`encrypted-cache: 'false'\`.
-3. **Production Zero-Trust:** run \`safe-migrate init github-actions --path migrations --configure-secrets\`. The scheduled \`safe-migrate-baseline\` sync job holds \`SAFE_MIGRATE_DATABASE_URL\` + \`SAFE_MIGRATE_CACHE_KEY\`, while PR jobs only receive \`SAFE_MIGRATE_CACHE_KEY\` and read \`safe-migrate.toml\` from \`config-ref: origin/main\`.
+3. **Production Zero-Trust:** run \`safe-migrate init github-actions --path migrations --configure-secrets\`. The scheduled \`safe-migrate-baseline\` sync job holds \`SAFE_MIGRATE_DATABASE_URL\` + \`SAFE_MIGRATE_CACHE_KEY\`, while PR jobs only receive \`SAFE_MIGRATE_CACHE_KEY\`. The generated PR job uses built-in defaults; add \`config: safe-migrate.toml\` and \`config-ref: origin/main\` explicitly to apply repository config from your trusted base branch.
 
 ## Least-Privilege PostgreSQL Grants
 
@@ -104,7 +104,7 @@ Set \`framework = "<preset>"\` in \`safe-migrate.toml\` so implicit transaction 
 
 Supported presets (11): \`prisma\`, \`drizzle\`, \`flyway\`, \`liquibase\`, \`diesel\`, \`sqlx\`, \`goose\`, \`alembic\`, \`rails\`, \`supabase\`, \`golang-migrate\`.
 
-\`safe-migrate lint-chain -d <dir>\` auto-detects 7 directory layouts (flat SQL, Prisma \`<dir>/migration.sql\`, Diesel \`<dir>/up.sql\`, Drizzle, Supabase, Flyway \`V<ver>__*.sql\`, and golang-migrate \`.up.sql\`) while skipping rollback \`down.sql\` files.
+\`safe-migrate lint-chain -d <dir>\` auto-detects 7 directory layouts (flat SQL, Prisma \`<dir>/migration.sql\`, Diesel \`<dir>/up.sql\`, Drizzle, Supabase, Flyway \`V<ver>__*.sql\`, and golang-migrate \`.up.sql\`). Diesel (\`down.sql\`), golang-migrate (\`*.down.sql\`), and Flyway (\`U*__*.sql\`) exclude rollback files automatically; flat SQL directories include all top-level \`.sql\` files.
 `,
     },
     {
@@ -124,7 +124,7 @@ Key \`safe-migrate.toml\` settings:
 
 Exit codes:
 - \`0\`: SAFE, CAUTIOUS, or SAFE WITH RISK (no blocking Tier 1 findings, or advisory mode)
-- \`1\`: operational error (invalid config, unreadable/corrupt cache, wrong decryption key, or unreadable SQL; when no cache file exists yet, safe-migrate falls back to no-cache analysis with reduced confidence)
+- \`1\`: operational error (invalid config, unreadable/corrupt cache, missing/malformed decryption key when \`cache_encryption = true\`, or unreadable SQL; when encryption is disabled or a valid \`SAFE_MIGRATE_CACHE_KEY\` is set, a missing cache file falls back to no-cache analysis with reduced confidence)
 - \`2\`: HALT (one or more blocking Tier 1 findings)
 `,
     },
@@ -134,7 +134,7 @@ Exit codes:
 
 URL: ${absoluteUrl('/guides/security/')}
 
-- **Split CI trust boundary:** A scheduled sync job in a protected environment holds \`SAFE_MIGRATE_DATABASE_URL\` and encrypts the schema cache snapshot with 256-bit \`XChaCha20-Poly1305\` (\`SAFE_MIGRATE_CACHE_KEY\`; opt-in locally, on by default in the split CI workflow). Pull request jobs only receive \`SAFE_MIGRATE_CACHE_KEY\` and read \`safe-migrate.toml\` from \`origin/main\` via \`config-ref\`.
+- **Split CI trust boundary:** A scheduled sync job in a protected environment holds \`SAFE_MIGRATE_DATABASE_URL\` and encrypts the schema cache snapshot with 256-bit \`XChaCha20-Poly1305\` (\`SAFE_MIGRATE_CACHE_KEY\`; opt-in locally, on by default in the split CI workflow). Pull request jobs only receive \`SAFE_MIGRATE_CACHE_KEY\`; set \`config: safe-migrate.toml\` and \`config-ref: origin/main\` in the PR workflow to load repository config from your trusted base branch.
 - **Zero SQL execution:** Analysis is 100% static AST + transactional catalog simulation; untrusted PR SQL is never executed.
 - **Local hardening:** symlink rejection via \`O_NOFOLLOW\` on Unix and \`symlink_metadata\` checks, \`allow_inline_suppressions = false\` by default, SHA-256 release checksums, and SLSA build provenance attestations.
 `,

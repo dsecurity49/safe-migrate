@@ -124,6 +124,7 @@ const {
   MAX_COMPRESSED_BYTES,
   SHARE_PREFIX,
   decodeShareHash,
+  deflateRawBytes,
   encodeShareHash,
   fromBase64Url,
   inflateRawBounded,
@@ -203,6 +204,50 @@ let passed = 0;
 {
   assert.throws(() => fromBase64Url('not!valid+base64='), /Invalid base64url/);
   passed += 1;
+}
+
+// 6. Enforce backpressure safety: deflateRawBytes must start reading before writer.write() resolves
+{
+  const OrigCompressionStream = globalThis.CompressionStream;
+  globalThis.CompressionStream = class BackpressuredStream {
+    constructor() {
+      let releaseWrite;
+      const writeBlocked = new Promise((resolve) => {
+        releaseWrite = resolve;
+      });
+      let emitted = false;
+      this.writable = new WritableStream({
+        write() {
+          return writeBlocked;
+        },
+      });
+      this.readable = new ReadableStream(
+        {
+          pull(controller) {
+            if (!emitted) {
+              emitted = true;
+              releaseWrite();
+              controller.enqueue(new Uint8Array([1, 2, 3]));
+            } else {
+              controller.close();
+            }
+          },
+        },
+        { highWaterMark: 0 }
+      );
+    }
+  };
+  try {
+    const out = await withTimeout(
+      deflateRawBytes(new Uint8Array([9, 8, 7])),
+      1000,
+      'backpressured deflateRawBytes'
+    );
+    assert.deepEqual(Array.from(out), [1, 2, 3]);
+    passed += 1;
+  } finally {
+    globalThis.CompressionStream = OrigCompressionStream;
+  }
 }
 
 console.log(`check-share.mjs: ${passed}/${passed} assertions passed`);

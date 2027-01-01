@@ -13,8 +13,8 @@ on:
       - 'docs/**'
       - 'action.yml'
       - '.github/workflows/pages.yml'
-  # Note: GitHub does not fire release events created by GITHUB_TOKEN in release.yml;
-  # use workflow_dispatch (or trigger from release.yml) after automated releases.
+  # Automated releases in release.yml dispatch this workflow via workflow_dispatch
+  # (GitHub suppresses release: published events emitted by GITHUB_TOKEN).
   release:
     types: [published]
   workflow_dispatch:

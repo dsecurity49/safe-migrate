@@ -249,7 +249,7 @@ kbd,
   flex-shrink: 0;
 }
 
-.mobile-nav-btn {
+button.mobile-nav-btn {
   display: none;
 }
 
@@ -306,6 +306,10 @@ button.control-btn:active {
 
 .btn-primary:active {
   box-shadow: 0 1px 0 var(--brand-bevel);
+}
+
+button.control-btn.mobile-nav-btn {
+  display: none;
 }
 
 /* Hide keyboard shortcut hint on touch/mobile devices */
@@ -535,7 +539,7 @@ button.control-btn:active {
 }
 
 .footer-links a:hover {
-  color: var(--brand);
+  color: var(--strata-3-accent);
 }
 
 /* Coarse pointer ergonomics: 44x44 touch targets & 16px inputs */
@@ -559,7 +563,7 @@ button.control-btn:active {
     display: none;
   }
 
-  .mobile-nav-btn {
+  button.control-btn.mobile-nav-btn {
     display: inline-flex;
   }
 

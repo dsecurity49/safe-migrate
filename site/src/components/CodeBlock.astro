@@ -27,6 +27,29 @@ const displayLabel = label ?? lang.toUpperCase();
 </div>
 
 <script>
+  const narrowMq = window.matchMedia('(max-width: 640px)');
+
+  function isWrapped(block: HTMLElement): boolean {
+    if (block.dataset.wrap === 'true') return true;
+    if (block.dataset.wrap === 'false') return false;
+    return narrowMq.matches;
+  }
+
+  function syncWrapButton(block: HTMLElement) {
+    const btn = block.querySelector('[data-code-wrap]') as HTMLButtonElement | null;
+    if (!btn) return;
+    const wrapped = isWrapped(block);
+    btn.setAttribute('aria-pressed', String(wrapped));
+    btn.textContent = wrapped ? 'No wrap' : 'Wrap';
+  }
+
+  function syncAutoBlocks() {
+    document.querySelectorAll<HTMLElement>('.code-block[data-wrap="auto"]').forEach(syncWrapButton);
+  }
+
+  syncAutoBlocks();
+  narrowMq.addEventListener('change', syncAutoBlocks);
+
   document.addEventListener('click', async (event) => {
     const target = event.target as HTMLElement | null;
     if (!target) return;
@@ -35,13 +58,9 @@ const displayLabel = label ?? lang.toUpperCase();
     if (wrapBtn) {
       const block = wrapBtn.closest('.code-block') as HTMLElement | null;
       if (!block) return;
-      const isCurrentlyWrapped =
-        block.dataset.wrap === 'true' ||
-        (block.dataset.wrap === 'auto' && window.matchMedia('(max-width: 640px)').matches);
-      const next = !isCurrentlyWrapped;
+      const next = !isWrapped(block);
       block.dataset.wrap = String(next);
-      wrapBtn.setAttribute('aria-pressed', String(next));
-      wrapBtn.textContent = next ? 'No wrap' : 'Wrap';
+      syncWrapButton(block);
       return;
     }
 
