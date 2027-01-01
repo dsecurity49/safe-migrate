@@ -10,6 +10,7 @@ export default defineConfig({
   },
   build: {
     format: 'directory',
+    inlineStylesheets: 'never',
   },
   vite: {
     build: {

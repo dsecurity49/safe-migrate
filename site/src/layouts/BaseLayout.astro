@@ -47,13 +47,14 @@ function isNavActive(prefixes: string[]): boolean {
   return prefixes.some((prefix) => currentPath.startsWith(prefix));
 }
 
+const isDev = import.meta.env.DEV;
 const cspDirectives = [
   "default-src 'self'",
   "script-src 'self' 'wasm-unsafe-eval'",
-  allowInlineStyles ? "style-src 'self' 'unsafe-inline'" : "style-src 'self'",
+  allowInlineStyles || isDev ? "style-src 'self' 'unsafe-inline'" : "style-src 'self'",
   "img-src 'self' data:",
   "font-src 'self'",
-  "connect-src 'self'",
+  isDev ? "connect-src 'self' ws: wss:" : "connect-src 'self'",
   "worker-src 'self' blob:",
   "object-src 'none'",
   "base-uri 'self'",
