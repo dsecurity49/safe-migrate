@@ -1,5 +1,6 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import CompareNav from '../../components/CompareNav.astro';
 import { loadBenchmarkResults } from '../../lib/action-meta';
 import { REPO_URL, withBase } from '../../lib/paths';
 import '../../styles/docs.css';
@@ -16,6 +17,7 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
   markdownTwinPath="/benchmarks.md"
 >
   <article class="container docs-page">
+    <CompareNav />
     <h1>Open Detection Benchmarks</h1>
     <p class="docs-lead">
       Every detection number on this page is machine-generated from the open 300-case SQL benchmark

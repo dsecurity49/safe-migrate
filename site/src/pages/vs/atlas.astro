@@ -1,5 +1,6 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import CompareNav from '../../components/CompareNav.astro';
 import { withBase } from '../../lib/paths';
 import '../../styles/docs.css';
 ---
@@ -12,9 +13,9 @@ import '../../styles/docs.css';
   markdownTwinPath="/vs/atlas.md"
 >
   <article class="container docs-page">
+    <CompareNav />
     <p class="mono vs-eyebrow">
-      Updated December 2026 · <a href={withBase('/compare/')}>All comparisons</a> ·{' '}
-      <a href={withBase('/benchmarks/')}>Benchmarks</a>
+      Updated December 2026
     </p>
     <h1>safe-migrate vs Atlas</h1>
     <p class="docs-lead">

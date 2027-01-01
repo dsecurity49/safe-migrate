@@ -1,5 +1,6 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import CompareNav from '../../components/CompareNav.astro';
 import { loadBenchmarkResults } from '../../lib/action-meta';
 import { withBase } from '../../lib/paths';
 import '../../styles/docs.css';
@@ -16,6 +17,7 @@ const latestRun = results?.by_pg_version.at(-1);
   markdownTwinPath="/compare.md"
 >
   <article class="container docs-page">
+    <CompareNav />
     <h1>How safe-migrate compares</h1>
     <p class="docs-lead">
       Every PostgreSQL migration linter makes a different trade-off between speed, accuracy, and
@@ -81,13 +83,15 @@ const latestRun = results?.by_pg_version.at(-1);
     <h2>Tool-by-tool breakdowns</h2>
     <p>
       Each page includes head-to-head PG 15, 18, and 19 benchmark scores alongside feature
-      trade-offs (checked against releases as of December 2026):{' '}
-      <a href={withBase('/vs/squawk/')}>vs Squawk</a>,{' '}
-      <a href={withBase('/vs/eugene/')}>vs Eugene</a>,{' '}
-      <a href={withBase('/vs/pgfence/')}>vs pgfence</a>,{' '}
-      <a href={withBase('/vs/migrationpilot/')}>vs MigrationPilot</a>, and{' '}
-      <a href={withBase('/vs/atlas/')}>vs Atlas</a>.
+      trade-offs (checked against releases as of December 2026):
     </p>
+    <div class="docs-subnav" role="group" aria-label="Tool-by-tool comparisons">
+      <a href={withBase('/vs/squawk/')}>safe-migrate vs Squawk</a>
+      <a href={withBase('/vs/eugene/')}>safe-migrate vs Eugene</a>
+      <a href={withBase('/vs/pgfence/')}>safe-migrate vs pgfence</a>
+      <a href={withBase('/vs/migrationpilot/')}>safe-migrate vs MigrationPilot</a>
+      <a href={withBase('/vs/atlas/')}>safe-migrate vs Atlas</a>
+    </div>
 
     <h2>Capability matrix</h2>
     <div class="data-table-wrap">
