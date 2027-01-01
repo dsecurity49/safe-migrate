@@ -539,7 +539,7 @@
       "Delete the parent rows once the child rows are gone."
     ],
     "unsafe_sql": "-- cascades to millions of rows in order_items and order_events:\nDELETE FROM orders WHERE customer_id = 55;",
-    "safe_sql": "-- Delete child rows in bounded batches first, then remove the parent rows:\nDELETE FROM order_items\nWHERE id IN (SELECT id FROM order_items WHERE order_id = 1001 LIMIT 1000);\nDELETE FROM orders WHERE id = 1001;"
+    "safe_sql": "-- Repeat this batch in separate transactions until DELETE 0:\nDELETE FROM order_items\nWHERE id IN (\n  SELECT id FROM order_items WHERE order_id = 1001 LIMIT 1000\n);\n\n-- Repeat the same batched delete for order_events and any other child tables.\n-- Delete the parent only after all referencing child rows are gone:\nDELETE FROM orders WHERE id = 1001;"
   },
   "dml-after-access-exclusive-lock": {
     "overview": "Running a data backfill in the same transaction after an ALTER TABLE keeps the table locked under ACCESS EXCLUSIVE the whole time.",
@@ -619,11 +619,11 @@
       "Always Tier 1 (HALT) and enabled by default."
     ],
     "how_to_fix": [
-      "Update the publication via ALTER PUBLICATION ... SET TABLE first so it no longer references the column.",
-      "Refresh downstream subscriptions so they agree on the new column list before dropping the column."
+      "Update the publication row filter first using ALTER PUBLICATION ... SET TABLE, making sure you include every existing table, schema, column list, and row filter in the publication so nothing gets dropped.",
+      "Only after the publication no longer references the old column or type, run your ALTER TABLE DROP COLUMN or TYPE change."
     ],
     "unsafe_sql": "-- app_pub publishes orders WHERE (region = 'us'):\nALTER TABLE orders DROP COLUMN region;",
-    "safe_sql": "-- Update the publication definition first so it no longer references region:\nALTER PUBLICATION app_pub SET TABLE orders (id, total_cents, status);\nALTER TABLE orders DROP COLUMN region;"
+    "safe_sql": "-- Keep ALL existing publication members (e.g., payments) when updating orders:\nALTER PUBLICATION app_pub SET TABLE public.payments, public.orders;\n\n-- Now the column change won't break the publication row filter:\nALTER TABLE orders ALTER COLUMN status TYPE text;"
   },
   "replica-identity-column-mismatch": {
     "overview": "On PG 15+, a publication's column list and row filter have to line up with the table's REPLICA IDENTITY if it publishes UPDATE or DELETE.",
@@ -749,7 +749,7 @@
       "If NULL means 'unset' and multiple rows can be unset, use a partial unique index (WHERE col IS NOT NULL) instead."
     ],
     "unsafe_sql": "CREATE UNIQUE INDEX CONCURRENTLY idx_users_external_id\n  ON users (external_id) NULLS NOT DISTINCT;",
-    "safe_sql": "-- Prefer a partial unique index when NULL means 'unset', or enforce NOT NULL:\nCREATE UNIQUE INDEX CONCURRENTLY idx_users_external_id\n  ON users (external_id)\n  WHERE external_id IS NOT NULL;"
+    "safe_sql": "-- Option A: partial unique index on non-null values (fast, non-blocking):\nCREATE UNIQUE INDEX CONCURRENTLY idx_orders_invoice_ref_not_null\n  ON orders (invoice_ref)\n  WHERE invoice_ref IS NOT NULL;\n\n-- Option B: if every row needs a value, backfill in batches first, then SET DEFAULT + NOT NULL:\n-- UPDATE orders SET invoice_ref = gen_random_uuid() WHERE invoice_ref IS NULL AND id BETWEEN 1 AND 10000;\n-- ALTER TABLE orders ALTER COLUMN invoice_ref SET DEFAULT gen_random_uuid();"
   },
   "volatile-check-constraint": {
     "overview": "Putting now() or random() inside a CHECK constraint works today and then breaks pg_restore or unrelated row updates months later.",
@@ -1029,7 +1029,7 @@
       "Add a WHEN (...) guard so the trigger only fires when needed, benchmark it under realistic write load, or move non-critical work out of band."
     ],
     "unsafe_sql": "CREATE TRIGGER trg_orders_audit\n  AFTER INSERT OR UPDATE ON orders\n  FOR EACH ROW EXECUTE FUNCTION log_order_change();",
-    "safe_sql": "SET lock_timeout = '2s';\nCREATE TRIGGER trg_orders_audit\n  AFTER INSERT OR UPDATE ON orders\n  FOR EACH ROW\n  WHEN (NEW.status IS DISTINCT FROM OLD.status)\n  EXECUTE FUNCTION log_order_change();"
+    "safe_sql": "-- Split INSERT and UPDATE triggers so OLD is only referenced on UPDATE:\nCREATE TRIGGER trg_orders_audit_insert\n  AFTER INSERT ON orders\n  FOR EACH ROW\n  EXECUTE FUNCTION audit_order_change();\n\nCREATE TRIGGER trg_orders_audit_update\n  AFTER UPDATE OF status, total_cents ON orders\n  FOR EACH ROW\n  WHEN (OLD.status IS DISTINCT FROM NEW.status OR OLD.total_cents IS DISTINCT FROM NEW.total_cents)\n  EXECUTE FUNCTION audit_order_change();"
   },
   "disable-autovacuum": {
     "overview": "Turning off autovacuum piles up dead-tuple bloat and won't stop Postgres from kicking off an uncancelable anti-wraparound vacuum later.",

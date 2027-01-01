@@ -50,17 +50,18 @@ const displayLabel = label ?? lang.toUpperCase();
       const block = copyBtn.closest('.code-block');
       const codeEl = block?.querySelector('pre code');
       if (!codeEl) return;
-      const prev = copyBtn.textContent || 'Copy';
+      const defaultLabel = copyBtn.dataset.defaultLabel || 'Copy';
+      copyBtn.dataset.defaultLabel = defaultLabel;
       try {
         await navigator.clipboard.writeText(codeEl.textContent || '');
         copyBtn.textContent = 'Copied';
         window.setTimeout(() => {
-          copyBtn.textContent = prev;
+          copyBtn.textContent = defaultLabel;
         }, 1200);
       } catch {
         copyBtn.textContent = 'Copy failed';
         window.setTimeout(() => {
-          copyBtn.textContent = prev;
+          copyBtn.textContent = defaultLabel;
         }, 1500);
       }
     }

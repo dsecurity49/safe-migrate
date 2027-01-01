@@ -15,7 +15,7 @@ impl Rule for VolatileDefaultRule {
         ViolationTier::Tier3
     }
     fn recipe(&self) -> &'static str {
-        "Volatile defaults (such as random() or gen_random_uuid()) cannot use PostgreSQL 11+ fast-default metadata on ALTER TABLE ... ADD COLUMN and force a full table rewrite under ACCESS EXCLUSIVE; add the column nullable, backfill in batches, then set the default."
+        "Volatile defaults on ADD COLUMN force a full table rewrite under ACCESS EXCLUSIVE; add new columns nullable, backfill in batches, then SET DEFAULT (which only affects future inserts)."
     }
 
     fn evaluates_when_unresolved(

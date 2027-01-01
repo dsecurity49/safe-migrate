@@ -15,7 +15,7 @@ impl Rule for OpaqueDynamicSqlRule {
         ViolationTier::Tier2
     }
     fn recipe(&self) -> &'static str {
-        "Replace dynamic DDL inside DO/EXECUTE blocks with plain declarative SQL so locks and schema drift can be checked statically."
+        "Replace dynamic DDL inside DO/EXECUTE blocks with plain declarative SQL so locks and drift can be checked statically, and manually review unmodeled transaction statements."
     }
 
     fn evaluates_when_unresolved(&self, _transition: &TransitionRecord<'_>) -> bool {

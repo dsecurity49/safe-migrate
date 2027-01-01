@@ -138,29 +138,29 @@ const pagefindBase = withBase('/');
   const closeBtn = document.getElementById('search-close');
   const openBtn = document.getElementById('search-open-btn');
 
-  let pagefindApi: any = null;
-  let loadAttempted = false;
+  let pagefindPromise: Promise<any> | null = null;
 
-  async function ensurePagefind() {
-    if (pagefindApi || loadAttempted) return pagefindApi;
-    loadAttempted = true;
+  function ensurePagefind() {
+    if (pagefindPromise) return pagefindPromise;
     const baseUrl = dialog?.dataset.baseUrl || '/safe-migrate/';
-    try {
-      const mod = await import(/* @vite-ignore */ `${baseUrl}pagefind/pagefind.js`);
-      if (typeof mod.options === 'function') {
-        await mod.options({
-          baseUrl,
-          basePath: `${baseUrl}pagefind/`,
-        });
+    pagefindPromise = (async () => {
+      try {
+        const mod = await import(/* @vite-ignore */ `${baseUrl}pagefind/pagefind.js`);
+        if (typeof mod.options === 'function') {
+          await mod.options({
+            baseUrl,
+            basePath: `${baseUrl}pagefind/`,
+          });
+        }
+        if (typeof mod.init === 'function') {
+          await mod.init();
+        }
+        return mod;
+      } catch {
+        return null;
       }
-      if (typeof mod.init === 'function') {
-        await mod.init();
-      }
-      pagefindApi = mod;
-    } catch {
-      pagefindApi = null;
-    }
-    return pagefindApi;
+    })();
+    return pagefindPromise;
   }
 
   function clearResults() {

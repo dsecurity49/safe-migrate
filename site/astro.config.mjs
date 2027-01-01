@@ -11,4 +11,10 @@ export default defineConfig({
   build: {
     format: 'directory',
   },
+  vite: {
+    build: {
+      // Keep processed scripts as external files so strict CSP (no 'unsafe-inline') allows them.
+      assetsInlineLimit: 0,
+    },
+  },
 });

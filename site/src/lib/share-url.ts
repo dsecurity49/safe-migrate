@@ -46,8 +46,10 @@ export async function deflateRawBytes(input: Uint8Array): Promise<Uint8Array> {
   }
   const stream = new CompressionStream('deflate-raw');
   const writer = stream.writable.getWriter();
-  await writer.write(input as BufferSource);
-  await writer.close();
+  const writePromise = writer.write(input as BufferSource).then(() => writer.close());
+  writePromise.catch(() => {
+    // Prevent unhandled rejection if draining the readable side throws first.
+  });
 
   const reader = stream.readable.getReader();
   const chunks: Uint8Array[] = [];
@@ -58,6 +60,7 @@ export async function deflateRawBytes(input: Uint8Array): Promise<Uint8Array> {
     chunks.push(value);
     total += value.byteLength;
   }
+  await writePromise;
 
   const out = new Uint8Array(total);
   let offset = 0;

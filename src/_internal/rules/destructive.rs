@@ -644,7 +644,7 @@ impl Rule for ReversibilityRule {
         ViolationTier::Tier1
     }
     fn recipe(&self) -> &'static str {
-        "Stop reading and writing the object in app code first, verify backups, and drop or rename it in a separate follow-up migration."
+        "Verify backups before running destructive DDL or TRUNCATE; for drops or renames, stop reading and writing the object in app code first and apply the schema change in a follow-up migration."
     }
     fn evaluates_when_unresolved(
         &self,
