@@ -144,6 +144,8 @@ function initHeroWorkbench() {
 
   const scenarioBtns = document.querySelectorAll<HTMLButtonElement>('[data-wb-scenario]');
   const stopBtns = document.querySelectorAll<HTMLButtonElement>('[data-wb-stop]');
+  const rowSlider = document.getElementById('wb-row-slider') as HTMLInputElement | null;
+  const sliderValueEl = document.getElementById('wb-slider-value') as HTMLElement | null;
   const sqlCodeEl = document.getElementById('wb-sql-code') as HTMLElement | null;
   const filenameEl = document.getElementById('wb-filename') as HTMLElement | null;
   const captionEl = document.getElementById('wb-caption') as HTMLElement | null;
@@ -169,6 +171,21 @@ function initHeroWorkbench() {
         btn.getAttribute('data-wb-scenario') === scenario.id ? 'true' : 'false'
       );
     });
+    const stopIdx = Math.max(
+      0,
+      data.stops.findIndex((s) => s.id === activeStopId)
+    );
+    const activeStopObj = data.stops[stopIdx] || data.stops[data.stops.length - 1];
+    if (rowSlider) {
+      rowSlider.value = String(stopIdx);
+      const maxIdx = Math.max(1, data.stops.length - 1);
+      const pct = Math.round((stopIdx / maxIdx) * 100);
+      rowSlider.style.setProperty('--slider-pct', `${pct}%`);
+      rowSlider.setAttribute('aria-valuetext', activeStopObj.label);
+    }
+    if (sliderValueEl) {
+      sliderValueEl.textContent = activeStopObj.label;
+    }
     stopBtns.forEach((btn) => {
       btn.setAttribute(
         'aria-pressed',
@@ -264,6 +281,15 @@ function initHeroWorkbench() {
       activeScenarioId = btn.getAttribute('data-wb-scenario') || activeScenarioId;
       render();
     });
+  });
+
+  rowSlider?.addEventListener('input', () => {
+    const idx = Number(rowSlider.value);
+    const stop = data.stops[idx];
+    if (stop) {
+      activeStopId = stop.id;
+      render();
+    }
   });
 
   stopBtns.forEach((btn) => {

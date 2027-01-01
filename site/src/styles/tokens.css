@@ -1,7 +1,9 @@
 /*
  * Mineral Strata Design System (OKLCH tonal elevation)
- * Dark (default): Slate -> Warm Ironstone -> Cool Deep Shale -> Obsidian Bedrock
- * Light ([data-theme='light']): Sunlit Limestone -> Warm Sandstone -> Cool Slate-Shale -> Deep Basalt Bedrock
+ * Palette anchored on Sediment Orange (#C1624D), Deep Charcoal (#3E4A50),
+ * Mineral Gray (#5D686E), and Strata Cream (#F2ECE4).
+ * Dark (default): Deep Charcoal -> Warm Ironstone -> Cool Mineral Slate -> Obsidian Bedrock
+ * Light ([data-theme='light']): Strata Cream -> Warm Sandstone -> Cool Mineral Mist -> Deep Charcoal Bedrock
  * Every text and status token clears WCAG 2.2 SC 1.4.3 (>= 4.5:1) on its surface.
  * --border-control / --line-strong clears WCAG 2.2 SC 1.4.11 (>= 3.0:1).
  */
@@ -9,62 +11,62 @@
 :root {
   color-scheme: dark;
 
-  /* Mineral strata depth bands (dark borehole) */
-  --strata-0: oklch(0.175 0.012 245);
-  --strata-1: oklch(0.215 0.018 55);
-  --strata-2: oklch(0.195 0.018 225);
-  --strata-3: oklch(0.13 0.012 250);
-  --strata-3-ink: oklch(0.935 0.01 85);
-  --strata-3-secondary: oklch(0.79 0.012 82);
-  --strata-3-muted: oklch(0.655 0.012 78);
-  --strata-3-line: oklch(0.28 0.015 248);
-  --strata-3-accent: oklch(0.75 0.145 42);
-  --strata-3-well: oklch(0.1 0.01 250);
-  --strata-3-well-bar: oklch(0.125 0.011 250);
+  /* Mineral strata depth bands (dark borehole, Deep Charcoal anchored) */
+  --strata-0: oklch(0.18 0.014 224);
+  --strata-1: oklch(0.22 0.018 42);
+  --strata-2: oklch(0.205 0.016 222);
+  --strata-3: oklch(0.135 0.013 226);
+  --strata-3-ink: oklch(0.945 0.012 78);
+  --strata-3-secondary: oklch(0.795 0.012 78);
+  --strata-3-muted: oklch(0.66 0.012 78);
+  --strata-3-line: oklch(0.295 0.016 224);
+  --strata-3-accent: oklch(0.73 0.135 32);
+  --strata-3-well: oklch(0.105 0.011 226);
+  --strata-3-well-bar: oklch(0.13 0.012 226);
 
   /* Functional surfaces */
-  --surface-raised: oklch(0.225 0.012 245);
-  --surface-well: oklch(0.125 0.009 245);
-  --surface-well-bar: oklch(0.155 0.011 245);
-  --surface-hover: oklch(0.265 0.014 245);
+  --surface-raised: oklch(0.23 0.015 224);
+  --surface-well: oklch(0.13 0.011 226);
+  --surface-well-bar: oklch(0.16 0.012 224);
+  --surface-hover: oklch(0.275 0.016 222);
 
-  /* Ink hierarchy */
-  --ink-primary: oklch(0.93 0.01 82);
-  --ink-secondary: oklch(0.785 0.012 78);
-  --ink-muted: oklch(0.655 0.012 74);
-  --ink-well: oklch(0.925 0.01 82);
-  --ink-well-muted: oklch(0.66 0.012 74);
+  /* Ink hierarchy (Strata Cream tint) */
+  --ink-primary: oklch(0.945 0.012 78);
+  --ink-secondary: oklch(0.79 0.012 78);
+  --ink-muted: oklch(0.66 0.013 220);
+  --ink-well: oklch(0.94 0.011 78);
+  --ink-well-muted: oklch(0.665 0.012 78);
 
-  /* Hairlines & control borders */
-  --line-subtle: oklch(0.295 0.013 245);
-  --line-strong: oklch(0.54 0.015 245);
-  --line-well: oklch(0.25 0.012 245);
+  /* Hairlines & control borders (Mineral Gray anchored) */
+  --line-subtle: oklch(0.31 0.015 222);
+  --line-strong: oklch(0.55 0.016 220);
+  --line-well: oklch(0.26 0.014 224);
 
   /* Semantic mineral-oxide states */
-  --oxide-halt: oklch(0.71 0.145 32);
+  --oxide-halt: oklch(0.70 0.14 30);
   --oxide-halt-bg: oklch(0.25 0.048 30);
-  --oxide-halt-ink: oklch(0.83 0.115 34);
+  --oxide-halt-ink: oklch(0.84 0.11 32);
 
-  --ochre-warn: oklch(0.78 0.12 75);
-  --ochre-warn-bg: oklch(0.26 0.042 72);
-  --ochre-warn-ink: oklch(0.86 0.1 78);
+  --ochre-warn: oklch(0.79 0.125 76);
+  --ochre-warn-bg: oklch(0.26 0.044 74);
+  --ochre-warn-ink: oklch(0.87 0.1 78);
 
-  --sage-safe: oklch(0.73 0.095 152);
-  --sage-safe-bg: oklch(0.23 0.036 152);
-  --sage-safe-ink: oklch(0.83 0.085 152);
+  --sage-safe: oklch(0.73 0.095 160);
+  --sage-safe-bg: oklch(0.23 0.036 160);
+  --sage-safe-ink: oklch(0.84 0.085 160);
 
-  /* Brand terracotta & tactile button bevels */
-  --brand: oklch(0.7 0.145 36);
-  --brand-hover: oklch(0.75 0.145 38);
-  --brand-fg: oklch(0.14 0.012 40);
-  --brand-bevel: oklch(0.44 0.12 34);
-  --btn-bevel: oklch(0.11 0.008 245);
+  /* Brand Sediment Orange (#C1624D lightened for dark-mode contrast) */
+  --brand: oklch(0.705 0.138 32);
+  --brand-hover: oklch(0.755 0.138 34);
+  --brand-fg: oklch(0.14 0.012 34);
+  --brand-bevel: oklch(0.45 0.115 30);
+  --btn-bevel: oklch(0.11 0.01 226);
 
   /* SQL syntax tokens inside recessed dark wells */
-  --syn-kw: oklch(0.78 0.105 42);
-  --syn-id: oklch(0.86 0.065 88);
-  --syn-str: oklch(0.78 0.085 152);
-  --syn-cmt: oklch(0.64 0.014 75);
+  --syn-kw: oklch(0.77 0.115 34);
+  --syn-id: oklch(0.87 0.068 82);
+  --syn-str: oklch(0.78 0.085 160);
+  --syn-cmt: oklch(0.64 0.014 220);
 
   /* Backward-compatible semantic aliases used across pages */
   --bg: var(--strata-0);
@@ -105,51 +107,53 @@
 [data-theme='light'] {
   color-scheme: light;
 
-  /* Mineral strata depth bands (daylight outcrop) */
-  --strata-0: oklch(0.966 0.01 88);
-  --strata-1: oklch(0.918 0.024 78);
-  --strata-2: oklch(0.885 0.016 232);
-  --strata-3: oklch(0.215 0.015 245);
-  --strata-3-ink: oklch(0.935 0.01 85);
-  --strata-3-secondary: oklch(0.79 0.012 82);
-  --strata-3-muted: oklch(0.655 0.012 78);
-  --strata-3-line: oklch(0.34 0.015 245);
-  --strata-3-accent: oklch(0.75 0.145 42);
-  --strata-3-well: oklch(0.155 0.012 245);
-  --strata-3-well-bar: oklch(0.185 0.013 245);
+  /* Mineral strata depth bands (Strata Cream #F2ECE4 -> Sandstone -> Deep Charcoal #3E4A50) */
+  --strata-0: oklch(0.945 0.012 78);
+  --strata-1: oklch(0.905 0.018 72);
+  --strata-2: oklch(0.875 0.014 220);
+  --strata-3: oklch(0.32 0.018 222);
+  --strata-3-ink: oklch(0.945 0.012 78);
+  --strata-3-secondary: oklch(0.82 0.012 78);
+  --strata-3-muted: oklch(0.71 0.012 78);
+  --strata-3-line: oklch(0.42 0.016 222);
+  --strata-3-accent: oklch(0.77 0.13 34);
+  --strata-3-well: oklch(0.24 0.016 222);
+  --strata-3-well-bar: oklch(0.275 0.016 222);
 
-  --surface-raised: oklch(0.986 0.006 85);
-  --surface-well: oklch(0.21 0.012 65);
-  --surface-well-bar: oklch(0.18 0.012 65);
-  --surface-hover: oklch(0.905 0.016 80);
+  --surface-raised: oklch(0.975 0.008 78);
+  --surface-well: oklch(0.25 0.016 222);
+  --surface-well-bar: oklch(0.21 0.015 222);
+  --surface-hover: oklch(0.89 0.015 74);
 
-  --ink-primary: oklch(0.21 0.015 58);
-  --ink-secondary: oklch(0.38 0.014 62);
-  --ink-muted: oklch(0.49 0.013 65);
-  --ink-well: oklch(0.925 0.01 82);
-  --ink-well-muted: oklch(0.69 0.012 78);
+  /* Deep Charcoal (#3E4A50) & Mineral Gray (#5D686E) inks */
+  --ink-primary: oklch(0.26 0.018 222);
+  --ink-secondary: oklch(0.39 0.018 222);
+  --ink-muted: oklch(0.44 0.016 220);
+  --ink-well: oklch(0.945 0.012 78);
+  --ink-well-muted: oklch(0.72 0.012 78);
 
-  --line-subtle: oklch(0.835 0.015 78);
-  --line-strong: oklch(0.58 0.016 70);
-  --line-well: oklch(0.31 0.014 65);
+  --line-subtle: oklch(0.825 0.014 76);
+  --line-strong: oklch(0.51 0.016 220);
+  --line-well: oklch(0.35 0.016 222);
 
-  --oxide-halt: oklch(0.5 0.165 32);
-  --oxide-halt-bg: oklch(0.93 0.032 34);
-  --oxide-halt-ink: oklch(0.4 0.155 30);
+  --oxide-halt: oklch(0.51 0.145 30);
+  --oxide-halt-bg: oklch(0.92 0.032 34);
+  --oxide-halt-ink: oklch(0.40 0.145 30);
 
   --ochre-warn: oklch(0.55 0.135 68);
-  --ochre-warn-bg: oklch(0.94 0.038 78);
-  --ochre-warn-ink: oklch(0.41 0.115 64);
+  --ochre-warn-bg: oklch(0.935 0.038 78);
+  --ochre-warn-ink: oklch(0.40 0.115 64);
 
-  --sage-safe: oklch(0.45 0.085 152);
-  --sage-safe-bg: oklch(0.93 0.025 152);
-  --sage-safe-ink: oklch(0.35 0.08 152);
+  --sage-safe: oklch(0.45 0.085 160);
+  --sage-safe-bg: oklch(0.925 0.025 160);
+  --sage-safe-ink: oklch(0.34 0.08 160);
 
-  --brand: oklch(0.48 0.155 34);
-  --brand-hover: oklch(0.42 0.155 34);
-  --brand-fg: oklch(0.985 0.006 85);
-  --brand-bevel: oklch(0.34 0.125 32);
-  --btn-bevel: oklch(0.76 0.016 76);
+  /* Sediment Orange (#C1624D tuned for >=4.5:1 AA contrast on Strata Cream) */
+  --brand: oklch(0.50 0.138 32);
+  --brand-hover: oklch(0.44 0.138 32);
+  --brand-fg: oklch(0.975 0.008 78);
+  --brand-bevel: oklch(0.36 0.115 30);
+  --btn-bevel: oklch(0.76 0.015 74);
 
   --bg: var(--strata-0);
   --surface-1: var(--surface-raised);

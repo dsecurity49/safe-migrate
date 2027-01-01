@@ -255,7 +255,7 @@ button.mobile-nav-btn {
 
 /* Tactile stamped buttons */
 .btn,
-button.control-btn {
+.control-btn {
   font-family: var(--font-sans);
   font-size: 0.84rem;
   font-weight: 500;
@@ -277,7 +277,7 @@ button.control-btn {
 }
 
 .btn:hover,
-button.control-btn:hover {
+.control-btn:hover {
   border-color: var(--accent);
   background: var(--surface-hover);
   color: var(--text-primary);
@@ -285,7 +285,7 @@ button.control-btn:hover {
 }
 
 .btn:active,
-button.control-btn:active {
+.control-btn:active {
   transform: translateY(1px);
   box-shadow: 0 1px 0 var(--btn-bevel);
 }

@@ -2030,7 +2030,7 @@ pub(crate) struct PublicationRowFilterEvictionRule;
 
 impl PublicationRowFilterEvictionRule {
     const ID: &'static str = "publication-row-filter-eviction";
-    const RECIPE: &'static str = "Update or recreate the publication's row filter / column list before dropping the column so PostgreSQL neither rejects with 2BP01 nor silently evicts the table under CASCADE.";
+    const RECIPE: &'static str = "Update or recreate the publication's row filter / column list before dropping the column so PostgreSQL neither rejects with 2BP01 nor evicts the table under CASCADE (emitting only a NOTICE).";
 }
 
 impl Rule for PublicationRowFilterEvictionRule {
@@ -2258,7 +2258,7 @@ impl Rule for PublicationRowFilterEvictionRule {
             )
         } else if cascade {
             format!(
-                "Dropping column '{}.{}' with CASCADE silently evicts table '{}' (or its partition) from publication(s): {}.",
+                "Dropping column '{}.{}' with CASCADE evicts table '{}' (or its partition) from publication(s) with only a NOTICE: {}.",
                 alter.id, name, alter.id, pub_list
             )
         } else {

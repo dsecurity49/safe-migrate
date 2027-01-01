@@ -45,7 +45,7 @@
   },
   "drop-schema-cascade": {
     "overview": "DROP SCHEMA ... CASCADE recursively wipes every object in the schema plus anything outside it that depends on them.",
-    "why_it_breaks": "Tacking CASCADE onto DROP SCHEMA tells Postgres to silently delete every table, view, function, and type inside the schema, along with foreign keys or views in other schemas that point to them. You won't get an error when something unexpected disappears.",
+    "why_it_breaks": "Tacking CASCADE onto DROP SCHEMA tells Postgres to drop every table, view, function, and type inside the schema, along with foreign keys or views in other schemas that point to them. Postgres prints a NOTICE listing what it dropped, but doesn't prompt or abort, so automated migration runners proceed and destroy those dependents.",
     "when_it_fires": [
       "Triggers on any DROP SCHEMA statement that includes CASCADE.",
       "Always Tier 1 (HALT) and enabled by default."
@@ -58,8 +58,8 @@
     "safe_sql": "DROP VIEW IF EXISTS legacy_billing.monthly_totals;\nDROP TABLE IF EXISTS legacy_billing.invoices;\nDROP SCHEMA IF EXISTS legacy_billing RESTRICT;"
   },
   "destructive-general-cascade": {
-    "overview": "Adding CASCADE to a view, function, type, or constraint drop silently deletes every downstream object that depends on it.",
-    "why_it_breaks": "When you drop a non-table object with CASCADE, Postgres quietly wipes downstream views, triggers, RLS policies, or constraints without raising a warning. That hides the real blast radius in PR review and tends to break unrelated queries.",
+    "overview": "Adding CASCADE to a view, function, type, or constraint drop automatically destroys every downstream object that depends on it (printing only a NOTICE without prompting or aborting).",
+    "why_it_breaks": "When you drop a non-table object with CASCADE, Postgres automatically drops downstream views, triggers, RLS policies, or constraints without prompting or aborting (printing only a NOTICE listing what was dropped). That hides the real blast radius in PR review and tends to break unrelated queries.",
     "when_it_fires": [
       "Triggers on non-table DROP statements (DROP VIEW, DROP FUNCTION, DROP TYPE, DROP CONSTRAINT, etc.) that include CASCADE.",
       "Always Tier 1 (HALT) and enabled by default."
@@ -72,8 +72,8 @@
     "safe_sql": "-- Drop dependent reporting views explicitly first, then drop the base view:\nDROP VIEW IF EXISTS active_customers_summary;\nDROP VIEW IF EXISTS active_customers RESTRICT;"
   },
   "destructive-cascade": {
-    "overview": "DROP TABLE ... CASCADE doesn't just drop the table: it quietly strips foreign keys from child tables and deletes referencing views.",
-    "why_it_breaks": "Using CASCADE on DROP TABLE hides collateral damage in the SQL diff. Postgres will drop foreign-key constraints on other tables and delete every view or materialized view pointing at the table without telling you.",
+    "overview": "DROP TABLE ... CASCADE doesn't just drop the table: it also strips foreign keys from child tables and deletes referencing views without prompting or aborting (printing only a NOTICE listing what was dropped).",
+    "why_it_breaks": "Using CASCADE on DROP TABLE hides collateral damage in the SQL diff. Postgres drops foreign-key constraints on other tables and deletes every view or materialized view pointing at the table without aborting; it prints a NOTICE listing each dropped object, which is easy to miss in automated deploys.",
     "when_it_fires": [
       "Triggers on any DROP TABLE statement that specifies CASCADE.",
       "Always Tier 1 (HALT) and enabled by default."
@@ -287,7 +287,7 @@
       "Prefer CONCURRENTLY for indexes/partitions and NOT VALID + VALIDATE for constraints wherever Postgres supports them."
     ],
     "unsafe_sql": "ALTER TABLE orders ADD CONSTRAINT chk_orders_status CHECK (status <> '');",
-    "safe_sql": "SET lock_timeout = '2s';\nALTER TABLE orders ADD CONSTRAINT chk_orders_status CHECK (status <> '') NOT VALID;\nALTER TABLE orders VALIDATE CONSTRAINT chk_orders_status;"
+    "safe_sql": "-- Migration 1 (short ACCESS EXCLUSIVE lock, no table scan):\nSET lock_timeout = '2s';\nALTER TABLE orders ADD CONSTRAINT chk_orders_status CHECK (status <> '') NOT VALID;\n\n-- Migration 2 (separate transaction; takes SHARE UPDATE EXCLUSIVE so reads and writes continue):\nSET lock_timeout = '2s';\nALTER TABLE orders VALIDATE CONSTRAINT chk_orders_status;"
   },
   "partition-strategy-mismatch": {
     "overview": "Your ATTACH PARTITION FOR VALUES clause doesn't match the parent table's RANGE, LIST, or HASH strategy, so Postgres will reject it.",
@@ -333,7 +333,7 @@
   },
   "broken-compute": {
     "overview": "Dropping a function that a trigger still calls fails immediately with SQLSTATE 2BP01.",
-    "why_it_breaks": "Postgres won't let you drop a function while an active trigger still references it, aborting your deploy mid-run. Adding CASCADE to force it through silently deletes the dependent triggers too.",
+    "why_it_breaks": "Postgres won't let you drop a function while an active trigger still references it, aborting your deploy mid-run. Adding CASCADE forces it through and drops the dependent triggers too, printing only a NOTICE rather than failing the migration.",
     "when_it_fires": [
       "Triggers when DROP FUNCTION targets a function that still has active trigger dependencies in the catalog or earlier migration statements.",
       "Always Tier 1 (HALT) and enabled by default."
@@ -598,22 +598,22 @@
     "safe_sql": "-- Keep a valid replica identity on published tables (DEFAULT uses the PRIMARY KEY):\nALTER TABLE orders REPLICA IDENTITY DEFAULT;"
   },
   "replicated-table-breaking-ddl": {
-    "overview": "Logical replication doesn't replicate DDL, so dropping or renaming a published table or column stalls downstream subscribers.",
-    "why_it_breaks": "Because logical replication only streams row changes, dropping or renaming a replicated table or column on the publisher without updating subscribers first crashes the subscriber apply worker and backs up replication lag.",
+    "overview": "Logical replication doesn't replicate DDL, so adding a column on the publisher before subscribers have it crashes the apply worker, and renaming published tables or columns breaks replication matching.",
+    "why_it_breaks": "Because logical replication maps incoming row changes by table and column name, running ADD COLUMN on the publisher before adding that column on every subscriber crashes the subscriber apply worker with 'missing replicated columns' and stalls replication lag. Renaming a published table or column breaks matching the same way; dropping a column on the publisher doesn't crash the subscriber on its own unless the subscriber column is NOT NULL without a default, but still leaves downstream schemas out of sync.",
     "when_it_fires": [
-      "Triggers on breaking DDL (DROP TABLE, RENAME, DROP COLUMN) targeting a table in an active logical publication.",
+      "Triggers on breaking DDL (ADD COLUMN, DROP TABLE, RENAME, DROP COLUMN, type changes) targeting a table in an active logical publication.",
       "Always Tier 1 (HALT) and enabled by default."
     ],
     "how_to_fix": [
-      "Coordinate DDL with subscribers first: add new columns on subscribers before the publisher, and when updating publication membership with ALTER PUBLICATION ... SET TABLE, list every existing table, schema, column list, and row filter so nothing gets dropped.",
-      "Run ALTER SUBSCRIPTION ... REFRESH PUBLICATION on subscribers after membership changes."
+      "For ADD COLUMN, add the column on every subscriber first (or exclude it via a publication column list), then add it on the publisher.",
+      "When updating publication membership or column lists with ALTER PUBLICATION ... SET TABLE, list every existing table, schema, column list, and row filter so nothing gets dropped, then run ALTER SUBSCRIPTION ... REFRESH PUBLICATION on subscribers."
     ],
-    "unsafe_sql": "-- orders is published in app_pub:\nALTER TABLE orders DROP COLUMN shipping_region;",
-    "safe_sql": "-- app_pub currently publishes orders and payments.\n-- Preserve payments while removing shipping_region from orders' column list:\nALTER PUBLICATION app_pub SET TABLE\n  orders (id, customer_id, status),\n  payments;\n\n-- After subscribers refresh, drop the column safely:\nALTER TABLE orders DROP COLUMN shipping_region;"
+    "unsafe_sql": "-- orders is published in app_pub, and subscribers do not have shipping_region yet:\nALTER TABLE orders ADD COLUMN shipping_region text;",
+    "safe_sql": "-- Step 1: Run on every subscriber first:\n-- ALTER TABLE orders ADD COLUMN shipping_region text;\n\n-- Step 2: Run on the publisher once all subscribers have the column:\nSET lock_timeout = '2s';\nALTER TABLE orders ADD COLUMN shipping_region text;"
   },
   "publication-row-filter-eviction": {
-    "overview": "Dropping a column used in a PG 15+ publication row filter or column list either fails with 2BP01 or silently evicts the table under CASCADE.",
-    "why_it_breaks": "When a publication's WHERE filter or column list references a column, dropping that column fails on RESTRICT or quietly alters/evicts the table from replication under CASCADE.",
+    "overview": "Dropping a column used in a PG 15+ publication row filter or column list either fails with 2BP01 or, under CASCADE, drops the publication entry with only a NOTICE and stops replicating the table.",
+    "why_it_breaks": "When a publication's WHERE filter or column list references a column, dropping that column fails on RESTRICT or alters/evicts the table from replication under CASCADE without aborting (emitting only a NOTICE).",
     "when_it_fires": [
       "Triggers on ALTER TABLE ... DROP COLUMN targeting a column referenced by an active publication's row filter or column list.",
       "Always Tier 1 (HALT) and enabled by default."
@@ -878,8 +878,8 @@
     "safe_sql": "-- Reuse the existing (tenant_id, created_at) index, or index a distinct lookup pattern:\nCREATE INDEX CONCURRENTLY idx_orders_status_created ON orders (status, created_at);"
   },
   "pgvector-hnsw-params": {
-    "overview": "Creating a pgvector HNSW or IVFFlat index without explicit WITH parameters silently locks you into defaults that rarely fit your corpus.",
-    "why_it_breaks": "Leaving out m / ef_construction (HNSW) or lists (IVFFlat) falls back to library defaults (m = 16, ef_construction = 64, lists = 100) that can hurt recall or blow up build time. Setting ef_construction < 2 * m also degrades HNSW recall, and rebuilding a huge vector index later is painful.",
+    "overview": "Creating a pgvector HNSW or IVFFlat index without explicit WITH parameters relies on library defaults that rarely fit your corpus, and setting ef_construction < 2 * m fails at CREATE INDEX time.",
+    "why_it_breaks": "Leaving out m / ef_construction (HNSW) or lists (IVFFlat) falls back to library defaults (m = 16, ef_construction = 64, lists = 100) that can hurt recall or blow up build time. Setting ef_construction < 2 * m is rejected outright by pgvector with an error at CREATE INDEX time ('ef_construction must be greater than or equal to 2 * m'), aborting the migration.",
     "when_it_fires": [
       "Opt-in (Tier 2 WARN when enabled). Triggers on USING hnsw indexes missing explicit m/ef_construction (or with ef_construction < 2 * m) and USING ivfflat indexes missing WITH (lists = ...).",
       "Enable in safe-migrate.toml with [rules.pgvector-hnsw-params] disabled = false."
@@ -935,7 +935,7 @@
   },
   "rls-default-deny": {
     "overview": "Enabling or forcing Row Level Security without a PERMISSIVE policy locks out every app role immediately.",
-    "why_it_breaks": "As soon as ENABLE ROW LEVEL SECURITY commits with zero permissive policies, Postgres flips into default-deny mode: non-superuser, non-BYPASSRLS roles immediately see zero rows and fail on writes, causing an instant outage.",
+    "why_it_breaks": "As soon as ENABLE ROW LEVEL SECURITY commits with zero permissive policies, Postgres flips into default-deny mode: non-owner roles without BYPASSRLS (and non-superusers) immediately see zero rows and fail on writes. The table owner still bypasses RLS unless FORCE ROW LEVEL SECURITY is also enabled, so production app roles are the ones locked out immediately.",
     "when_it_fires": [
       "Triggers when ENABLE ROW LEVEL SECURITY or FORCE ROW LEVEL SECURITY commits on a table with no PERMISSIVE policy in the baseline or same transaction.",
       "Always Tier 1 (HALT) and enabled by default."

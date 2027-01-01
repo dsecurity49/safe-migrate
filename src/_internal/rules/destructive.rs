@@ -113,7 +113,7 @@ impl Rule for CascadingDropRule {
 
             if affects_baseline {
                 let mut reason = format!(
-                    "DROP TABLE {} CASCADE silently destroys pre-existing database dependencies",
+                    "DROP TABLE {} CASCADE automatically destroys pre-existing database dependencies (emitting only a NOTICE)",
                     drop.ids
                         .iter()
                         .map(ToString::to_string)
@@ -1644,7 +1644,7 @@ impl Rule for GeneralCascadeRule {
         ViolationTier::Tier1
     }
     fn recipe(&self) -> &'static str {
-        "Using CASCADE on DROP operations can silently delete dependent objects. Explicitly drop dependencies to avoid accidental data loss."
+        "Using CASCADE on DROP operations automatically deletes dependent objects without aborting (emitting only a NOTICE). Explicitly drop dependencies to avoid accidental data loss."
     }
 
     fn evaluates_when_unresolved(

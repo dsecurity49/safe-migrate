@@ -112,7 +112,7 @@ fn main() {
             id: "create-index",
             label: "CREATE INDEX",
             filename: "001_add_orders_user_idx.sql",
-            caption: "A non-concurrent index is fine on a 50-row table, but blocks writes on a 100k+ row table.",
+            caption: "A non-concurrent index on a 50-row table still queues behind active writers (set lock_timeout), whereas 100k+ rows stall writes for seconds to minutes.",
             sql: "SET lock_timeout = '2s';\nSET statement_timeout = '5s';\nCREATE INDEX orders_user_id_idx ON public.orders (user_id);",
         },
         ScenarioSpec {

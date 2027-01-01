@@ -175,14 +175,14 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "destructive-general-cascade",
         "Destructive cascade",
-        "Flags CASCADE on non-table drops (views, functions, types, constraints) that silently delete dependents.",
+        "Flags CASCADE on non-table drops (views, functions, types, constraints) that automatically delete dependents with only a NOTICE.",
         "data loss",
         GeneralCascadeRule
     ),
     descriptor!(
         "destructive-cascade",
         "Drop table with cascade",
-        "Flags DROP TABLE ... CASCADE statements that silently strip dependent views and foreign keys.",
+        "Flags DROP TABLE ... CASCADE statements that automatically strip dependent views and foreign keys with only a NOTICE.",
         "data loss",
         CascadingDropRule
     ),

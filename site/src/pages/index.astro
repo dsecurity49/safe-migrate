@@ -154,10 +154,31 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
 >
   <script slot="head" type="application/ld+json" set:html={jsonLd} />
   <section class="container hero">
+    <div class="hero-strata-banner" aria-hidden="true">
+      <svg viewBox="0 0 920 112" preserveAspectRatio="none" class="hero-strata-svg">
+        <defs>
+          <linearGradient id="strata-bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="var(--brand)" stop-opacity="0.92" />
+            <stop offset="100%" stop-color="var(--brand-bevel)" stop-opacity="0.96" />
+          </linearGradient>
+        </defs>
+        <rect width="920" height="112" fill="url(#strata-bg-grad)" />
+        <path d="M0,18 C140,42 260,6 410,30 C560,54 710,12 920,38 L920,112 L0,112 Z" fill="var(--strata-3)" fill-opacity="0.14" stroke="var(--strata-3-ink)" stroke-opacity="0.22" stroke-width="1" />
+        <path d="M0,42 C180,18 320,66 490,46 C660,26 780,68 920,44 L920,112 L0,112 Z" fill="var(--strata-3)" fill-opacity="0.20" stroke="var(--strata-3-ink)" stroke-opacity="0.24" stroke-width="1" />
+        <path d="M0,66 C160,92 310,44 510,74 C700,102 810,58 920,76 L920,112 L0,112 Z" fill="var(--strata-3)" fill-opacity="0.28" stroke="var(--strata-3-ink)" stroke-opacity="0.28" stroke-width="1" />
+        <path d="M0,88 C210,72 390,106 590,86 C760,70 845,96 920,90 L920,112 L0,112 Z" fill="var(--strata-3)" fill-opacity="0.42" stroke="var(--strata-3-ink)" stroke-opacity="0.32" stroke-width="1" />
+      </svg>
+      <div class="hero-strata-labels mono">
+        <span>CRUST · STATIC AST</span>
+        <span>MANTLE · CATALOG CACHE</span>
+        <span>CORE · PG 14-19 LOCKS</span>
+      </div>
+    </div>
     <h1>Catch locking PostgreSQL migrations before they hit production.</h1>
     <p class="hero-lead">
       <code>safe-migrate</code> checks your SQL against an encrypted snapshot of your real schema
-      and row counts, so it knows when an index is safe on a 50-row table and dangerous on a
+      and row counts, so it tells a brief lock on a 50-row table (still needing a{' '}
+      <code>lock_timeout</code> behind active writers) apart from a multi-minute write outage on a
       10M-row one. It runs as a single Rust binary with no Docker and no production credentials in
       pull requests.
     </p>
@@ -196,8 +217,8 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     <div class="section-head">
       <h2 id="wb-heading">Same SQL, different table size</h2>
       <p class="section-sub">
-        Click a table size below to see how the verdict changes when <code>safe-migrate</code> has
-        real catalog stats instead of guessing from syntax alone.
+        Drag the table-size slider below to see how the verdict changes when{' '}
+        <code>safe-migrate</code> has real catalog stats instead of guessing from syntax alone.
       </p>
     </div>
 
@@ -217,17 +238,35 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
           ))}
         </div>
 
-        <div class="wb-stops" role="group" aria-label="Table size preset">
-          {heroData.stops.map((st) => (
-            <button
-              type="button"
-              class="wb-stop mono"
-              aria-pressed={st.id === 'demo_10m' ? 'true' : 'false'}
-              data-wb-stop={st.id}
-            >
-              {st.label}
-            </button>
-          ))}
+        <div class="wb-slider-wrap">
+          <div class="wb-slider-head">
+            <label for="wb-row-slider" class="wb-slider-label">Table size</label>
+            <span id="wb-slider-value" class="mono wb-slider-value">10M rows</span>
+          </div>
+          <input
+            type="range"
+            id="wb-row-slider"
+            class="wb-slider"
+            min="0"
+            max={heroData.stops.length - 1}
+            step="1"
+            value={Math.max(0, heroData.stops.findIndex((s) => s.id === 'demo_10m'))}
+            aria-label="Table size preset"
+            aria-valuetext="10M rows"
+          />
+          <div class="wb-slider-ticks" role="group" aria-label="Table size stops">
+            {heroData.stops.map((st, idx) => (
+              <button
+                type="button"
+                class="wb-tick mono"
+                aria-pressed={st.id === 'demo_10m' ? 'true' : 'false'}
+                data-wb-stop={st.id}
+                data-wb-stop-index={idx}
+              >
+                {st.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -431,6 +470,34 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     border-color: var(--border-control);
   }
 
+  .hero-strata-banner {
+    position: relative;
+    height: 76px;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    margin-bottom: 22px;
+    border: 1px solid var(--border-subtle);
+  }
+
+  .hero-strata-svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .hero-strata-labels {
+    position: absolute;
+    inset: auto 14px 8px 14px;
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 0.68rem;
+    letter-spacing: 0.08em;
+    color: var(--strata-3-ink);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    pointer-events: none;
+  }
+
   .install-cmd-row {
     display: flex;
     align-items: center;
@@ -440,13 +507,48 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     background: var(--surface-2);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
+    max-width: 100%;
+    overflow: hidden;
   }
 
   .install-cmd {
+    flex: 1 1 auto;
+    min-width: 0;
     font-size: 0.84rem;
     color: var(--text-primary);
     overflow-x: auto;
     white-space: nowrap;
+    scrollbar-width: thin;
+  }
+
+  @media (max-width: 640px) {
+    .hero-strata-banner {
+      height: 58px;
+    }
+
+    .hero-strata-labels {
+      font-size: 0.6rem;
+    }
+
+    .hero-strata-labels span:nth-child(2) {
+      display: none;
+    }
+
+    .install-cmd-row {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+
+    .install-cmd {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .install-cmd-row .control-btn {
+      align-self: flex-end;
+    }
   }
 
   .install-note {
@@ -532,22 +634,101 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     border-color: var(--border-control);
   }
 
-  .wb-stop {
-    min-height: 34px;
-    padding: 4px 9px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border-subtle);
-    background: var(--surface-1);
-    color: var(--text-secondary);
+  .wb-slider-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: min(100%, 360px);
+    flex: 1 1 320px;
+    max-width: 480px;
+  }
+
+  .wb-slider-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .wb-slider-label {
+    font-size: 0.76rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+
+  .wb-slider-value {
     font-size: 0.78rem;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--accent);
+    color: var(--accent-fg);
+  }
+
+  .wb-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background: linear-gradient(
+      90deg,
+      var(--accent) var(--slider-pct, 100%),
+      var(--line-subtle) var(--slider-pct, 100%)
+    );
+    outline: none;
     cursor: pointer;
   }
 
-  .wb-stop[aria-pressed='true'] {
+  .wb-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
     background: var(--accent);
-    color: var(--accent-fg);
-    border-color: var(--accent);
-    font-weight: 600;
+    border: 2px solid var(--surface-1);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    cursor: grab;
+  }
+
+  .wb-slider::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid var(--surface-1);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    cursor: grab;
+  }
+
+  .wb-slider:focus-visible::-webkit-slider-thumb {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .wb-slider-ticks {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 2px;
+  }
+
+  .wb-tick {
+    padding: 2px 0;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.7rem;
+    text-align: center;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .wb-tick[aria-pressed='true'] {
+    color: var(--text-primary);
+    font-weight: 700;
   }
 
   .wb-grid {
@@ -682,6 +863,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   .wb-footer-actions {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 8px;
   }
 
