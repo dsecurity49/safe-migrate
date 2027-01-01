@@ -156,15 +156,11 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
 
   <section class="hero-band">
     <div class="container hero">
-      <div class="hero-accent-rule" aria-hidden="true"></div>
-
       <h1>Catch locking PostgreSQL migrations before they hit production.</h1>
       <p class="hero-lead">
         <code>safe-migrate</code> checks your SQL against an encrypted snapshot of your real schema
-        and row counts, so it tells a brief lock on a 50-row table (still needing a{' '}
-        <code>lock_timeout</code> behind active writers) apart from a multi-minute write outage on a
-        10M-row one. It runs as a single Rust binary with no Docker and no production credentials in
-        pull requests.
+        and row counts. A 50-row table just needs a <code>lock_timeout</code>; a 10M-row table
+        stalls writes and halts the PR. Single Rust binary, no Docker, no prod creds in CI.
       </p>
 
       <div class="install-box">
@@ -318,7 +314,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
         <h2 id="why-heading">Why syntax checks alone miss real outages</h2>
       </div>
       <div class="why-grid">
-        <article class="why-col why-layer-crust">
+        <article class="why-col">
           <h3>Follows the transaction</h3>
           <p>
             Migrations rarely fail on a single isolated statement. <code>safe-migrate</code> simulates
@@ -326,7 +322,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
             multi-file chains so it catches locks and transaction errors in context.
           </p>
         </article>
-        <article class="why-col why-layer-mantle">
+        <article class="why-col">
           <h3>Knows what depends on the table</h3>
           <p>
             Because it reads a snapshot of your real catalog, it knows which columns are indexed,
@@ -334,7 +330,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
             logical replication are active.
           </p>
         </article>
-        <article class="why-col why-layer-core">
+        <article class="why-col">
           <h3>Tells you when it is guessing</h3>
           <p>
             Every run returns one of four verdicts (<code>HALT</code>, <code>CAUTIOUS</code>,{' '}
@@ -353,7 +349,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   <section class="strata-band-0 ci-band" aria-labelledby="ci-heading">
     <div class="container ci-section">
       <div class="section-head">
-        <h2 id="ci-heading">Roll it out in CI without blocking merges on day one</h2>
+        <h2 id="ci-heading">Start in advisory mode, turn on blocking later</h2>
         <p class="section-sub">
           Start in advisory mode on pull requests, add the encrypted baseline sync once the team
           trusts the output, then flip on blocking checks.
@@ -371,7 +367,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
           tabindex="0"
           data-home-ci-tab="preview"
         >
-          1. 15-Second Preview
+          1. Advisory (no DB)
         </button>
         <button
           type="button"
@@ -395,7 +391,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
           tabindex="-1"
           data-home-ci-tab="prod"
         >
-          3. Production Zero-Trust
+          3. Encrypted sync + offline PRs
         </button>
       </div>
 
@@ -453,21 +449,6 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
 
   .hero {
     max-width: 960px;
-  }
-
-  /* Restrained 3px mineral horizon rule */
-  .hero-accent-rule {
-    width: 72px;
-    height: 3px;
-    border-radius: 2px;
-    margin-bottom: 22px;
-    background: linear-gradient(
-      90deg,
-      var(--atmos-teal) 0%,
-      var(--crust-terracotta) 58%,
-      var(--mantle-ochre) 100%
-    );
-    opacity: 0.9;
   }
 
   .hero h1 {
@@ -586,6 +567,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   .wb-section,
   .why-section,
   .ci-section {
+    max-width: 960px;
     padding: 46px 20px;
   }
 
@@ -869,12 +851,10 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   }
 
   #wb-findings :global(.wb-item) {
-    padding: 11px 13px;
+    padding: 10px 12px;
     background: var(--surface-2);
-    border: 1px solid var(--border-subtle);
-    border-left: 3px solid var(--accent);
-    border-radius: var(--radius-sm);
-    box-shadow: inset 0 1px 0 var(--bevel-top), 0 2px 6px -3px rgba(0, 0, 0, 0.25);
+    border-left: 2px solid var(--accent);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   }
 
   #wb-findings :global(.wb-item-head) {
@@ -952,45 +932,16 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     color: var(--text-muted);
   }
 
-  /* Stratified geological cross-section depth cards */
   .why-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 20px;
+    gap: 28px;
     margin-top: 18px;
   }
 
   .why-col {
-    position: relative;
-    background: var(--surface-plate-grad);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-plate);
-    padding: 20px 18px 18px;
-    overflow: hidden;
-    transition: transform 140ms ease, box-shadow 140ms ease;
-  }
-
-  .why-col::before {
-    content: '';
-    position: absolute;
-    inset: 0 0 auto 0;
-    height: 2px;
-  }
-
-  .why-layer-crust::before {
-    background: var(--atmos-teal);
-    opacity: 0.72;
-  }
-
-  .why-layer-mantle::before {
-    background: var(--crust-terracotta);
-    opacity: 0.82;
-  }
-
-  .why-layer-core::before {
-    background: var(--mantle-ochre);
-    opacity: 0.82;
+    padding-top: 14px;
+    border-top: 1px solid var(--border-subtle);
   }
 
   .why-col h3 {

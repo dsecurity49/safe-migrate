@@ -16,20 +16,14 @@
   --strata-2: oklch(0.195 0.017 220);
   --strata-3: oklch(0.13 0.013 226);
   --strata-3-ink: oklch(0.945 0.012 78);
-  --strata-3-secondary: oklch(0.795 0.012 78);
   --strata-3-muted: oklch(0.66 0.012 78);
   --strata-3-line: oklch(0.295 0.016 224);
   --strata-3-accent: oklch(0.73 0.135 32);
-  --strata-3-well: oklch(0.10 0.011 226);
-  --strata-3-well-bar: oklch(0.13 0.012 226);
 
   /* Earth's Layers geological depth accents */
   --atmos-teal: oklch(0.66 0.088 205);
   --atmos-wash: oklch(0.32 0.048 208 / 0.14);
   --crust-terracotta: oklch(0.575 0.128 32);
-  --mantle-ochre: oklch(0.63 0.118 56);
-  --core-amber: oklch(0.80 0.145 84);
-  --core-glow: oklch(0.76 0.12 72 / 0.08);
 
   /* Functional surfaces */
   --surface-raised: oklch(0.228 0.015 224);
@@ -59,9 +53,6 @@
   --shadow-plate:
     inset 0 1px 0 var(--bevel-top),
     0 8px 20px -14px rgba(4, 7, 10, 0.52);
-  --shadow-plate-hover:
-    inset 0 1px 0 var(--bevel-strong),
-    0 10px 24px -14px rgba(4, 7, 10, 0.60);
   --shadow-well:
     inset 0 1px 4px rgba(3, 6, 9, 0.42),
     0 1px 0 var(--bevel-top);
@@ -96,12 +87,6 @@
   --brand: oklch(0.705 0.138 32);
   --brand-hover: oklch(0.755 0.138 34);
   --brand-fg: oklch(0.14 0.012 34);
-
-  /* SQL syntax tokens inside recessed dark wells */
-  --syn-kw: oklch(0.77 0.115 34);
-  --syn-id: oklch(0.87 0.068 82);
-  --syn-str: oklch(0.78 0.085 160);
-  --syn-cmt: oklch(0.64 0.014 220);
 
   /* Backward-compatible semantic aliases used across pages */
   --bg: var(--strata-0);
@@ -148,20 +133,14 @@
   --strata-2: oklch(0.875 0.014 220);
   --strata-3: oklch(0.905 0.016 74);
   --strata-3-ink: oklch(0.26 0.018 222);
-  --strata-3-secondary: oklch(0.39 0.018 222);
   --strata-3-muted: oklch(0.44 0.016 220);
   --strata-3-line: oklch(0.82 0.014 76);
   --strata-3-accent: oklch(0.47 0.138 32);
-  --strata-3-well: oklch(0.24 0.016 222);
-  --strata-3-well-bar: oklch(0.275 0.016 222);
 
   /* Earth's Layers geological depth accents (light paper-board tuning) */
   --atmos-teal: oklch(0.46 0.085 205);
   --atmos-wash: oklch(0.74 0.045 205 / 0.10);
   --crust-terracotta: oklch(0.55 0.135 32);
-  --mantle-ochre: oklch(0.55 0.118 58);
-  --core-amber: oklch(0.72 0.14 80);
-  --core-glow: oklch(0.75 0.10 70 / 0.06);
 
   --surface-raised: oklch(0.975 0.008 78);
   --surface-well: oklch(0.245 0.016 222);
@@ -190,9 +169,6 @@
   --shadow-plate:
     inset 0 1px 0 var(--bevel-top),
     0 6px 18px -14px rgba(42, 34, 24, 0.18);
-  --shadow-plate-hover:
-    inset 0 1px 0 var(--bevel-strong),
-    0 8px 22px -14px rgba(42, 34, 24, 0.22);
   --shadow-well:
     inset 0 1px 4px rgba(10, 14, 18, 0.34),
     0 1px 0 rgba(255, 255, 255, 0.55);

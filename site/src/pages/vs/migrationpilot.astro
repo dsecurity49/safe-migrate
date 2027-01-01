@@ -17,10 +17,10 @@ import '../../styles/docs.css';
     </p>
     <h1>safe-migrate vs MigrationPilot</h1>
     <p class="docs-lead">
-      MigrationPilot combines AST rules, auto-fix patches, SARIF, a 7-tool MCP server, and
-      in-process PGlite (PG 18) execution. <code>safe-migrate</code> never executes migration SQL
-      and instead simulates PG 14 to 19 DDL against an encrypted snapshot of your production
-      catalog.
+      MigrationPilot brings a broad Node/TypeScript toolkit: auto-fix patches, SARIF output, an MCP
+      server, and in-process PGlite execution. <code>safe-migrate</code> takes the opposite tack: no
+      SQL execution and no Node runtime, just a single Rust binary simulating PG 14 to 19 locks
+      against your synced catalog snapshot.
     </p>
 
     <div class="two-col">

@@ -142,7 +142,7 @@
     "how_to_fix": [
       "For CHECK and FOREIGN KEY, add them with NOT VALID (fast metadata lock with lock_timeout), then run VALIDATE CONSTRAINT in a separate transaction (only takes SHARE UPDATE EXCLUSIVE).",
       "For UNIQUE or PRIMARY KEY, build the index first with CREATE UNIQUE INDEX CONCURRENTLY, then attach it via ADD CONSTRAINT ... USING INDEX.",
-      "For SET NOT NULL on PG 18+, use ALTER TABLE ... ADD CONSTRAINT ... NOT NULL col NOT VALID followed by VALIDATE CONSTRAINT in a separate transaction. On PG 12-17, add CHECK (col IS NOT NULL) NOT VALID, validate it, then run SET NOT NULL (Postgres skips the table scan)."
+      "For SET NOT NULL on PG 18+, use ALTER TABLE ... ADD CONSTRAINT ... NOT NULL col NOT VALID (still takes a brief ACCESS EXCLUSIVE lock, so set lock_timeout), then run VALIDATE CONSTRAINT in a separate transaction (drops to SHARE UPDATE EXCLUSIVE). On PG 12-17, add CHECK (col IS NOT NULL) NOT VALID, validate it, then run SET NOT NULL (Postgres skips the table scan)."
     ],
     "unsafe_sql": "ALTER TABLE orders\n  ADD CONSTRAINT chk_orders_total_positive CHECK (total_cents > 0);",
     "safe_sql": "SET lock_timeout = '2s';\nALTER TABLE orders\n  ADD CONSTRAINT chk_orders_total_positive CHECK (total_cents > 0) NOT VALID;\n\n-- Run in a separate transaction (takes SHARE UPDATE EXCLUSIVE, allows reads/writes):\nALTER TABLE orders VALIDATE CONSTRAINT chk_orders_total_positive;"
@@ -227,7 +227,7 @@
       "Tier 1 (HALT) at or above tier1_threshold_rows (default 100,000 rows), Tier 2 (WARN) at or above tier2_threshold_rows (default 10,000 rows)."
     ],
     "how_to_fix": [
-      "For detaching, use ALTER TABLE ... DETACH PARTITION ... CONCURRENTLY (PG 14+) outside a transaction block.",
+      "For detaching, use ALTER TABLE ... DETACH PARTITION ... CONCURRENTLY (PG 14+) outside a transaction block (note: Postgres disallows DETACH CONCURRENTLY when the parent table has a DEFAULT partition).",
       "For attaching a populated table, add a matching CHECK constraint as NOT VALID, run VALIDATE CONSTRAINT, attach the partition (instant because Postgres skips the scan), then drop the redundant CHECK."
     ],
     "unsafe_sql": "ALTER TABLE events DETACH PARTITION events_2025_01;",

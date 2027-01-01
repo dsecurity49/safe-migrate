@@ -35,9 +35,9 @@ URL: ${absoluteUrl('/guides/ci-setup/')}
 
 ## Rollout Tiers
 
-1. **15-Second Preview (no DB):** \`no-cache: 'true'\`, \`changed-only: 'true'\`, \`advisory: 'true'\` with \`pull_request\` and \`merge_group\` triggers.
+1. **Advisory (no DB):** \`no-cache: 'true'\`, \`changed-only: 'true'\`, \`advisory: 'true'\` with \`pull_request\` and \`merge_group\` triggers.
 2. **Simple Private Repo:** commit refreshed plaintext \`.safe-migrate.cache\` and set \`encrypted-cache: 'false'\`.
-3. **Production Zero-Trust:** run \`safe-migrate init github-actions --path migrations --configure-secrets\`. The scheduled \`safe-migrate-baseline\` sync job holds \`SAFE_MIGRATE_DATABASE_URL\` + \`SAFE_MIGRATE_CACHE_KEY\`, while PR jobs only receive \`SAFE_MIGRATE_CACHE_KEY\`. The generated PR job uses built-in defaults; add \`config: safe-migrate.toml\` and \`config-ref: origin/main\` explicitly to apply repository config from your trusted base branch.
+3. **Encrypted sync + offline PRs:** run \`safe-migrate init github-actions --path migrations --configure-secrets\`. The scheduled \`safe-migrate-baseline\` sync job holds \`SAFE_MIGRATE_DATABASE_URL\` + \`SAFE_MIGRATE_CACHE_KEY\`, while PR jobs only receive \`SAFE_MIGRATE_CACHE_KEY\`. The generated PR job uses built-in defaults; add \`config: safe-migrate.toml\` and \`config-ref: origin/main\` explicitly to apply repository config from your trusted base branch.
 
 ## Least-Privilege PostgreSQL Grants
 

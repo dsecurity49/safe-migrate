@@ -83,11 +83,10 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
               <div class="rule-row-top">
                 <span class="mono rule-id">{rule.id}</span>
                 <div class="rule-badges">
-                  <span class={`badge ${tier.badgeClass}`}>{tier.label}</span>
-                  <span class="status-chip mono">
-                    {rule.default_enabled ? 'default-on' : 'opt-in'}
+                  <span class="rule-meta mono">
+                    {rule.default_enabled ? 'default-on' : 'opt-in'} · {rule.impact}
                   </span>
-                  <span class="impact-chip mono">{rule.impact}</span>
+                  <span class={`badge ${tier.badgeClass}`}>{tier.label}</span>
                 </div>
               </div>
               <div class="rule-title">{rule.title}</div>
@@ -283,6 +282,11 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
     text-decoration: none;
   }
 
+  .rule-link:hover .rule-id {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
   .rule-row-top {
     display: flex;
     flex-wrap: wrap;
@@ -304,14 +308,9 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
     align-items: center;
   }
 
-  .status-chip,
-  .impact-chip {
-    font-size: 0.72rem;
+  .rule-meta {
+    font-size: 0.74rem;
     color: var(--text-muted);
-    background: var(--surface-2);
-    border: 1px solid var(--border-subtle);
-    border-radius: 4px;
-    padding: 2px 6px;
   }
 
   .rule-title {

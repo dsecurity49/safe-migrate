@@ -144,7 +144,7 @@ const prompts = {
         tabindex="0"
         data-ci-tab="preview"
       >
-        1. 15-Second Preview (No DB)
+        1. Advisory (no DB)
       </button>
       <button
         type="button"
@@ -168,7 +168,7 @@ const prompts = {
         tabindex="-1"
         data-ci-tab="zerotrust"
       >
-        3. Production Zero-Trust
+        3. Encrypted sync + offline PRs
       </button>
     </div>
 
@@ -262,9 +262,11 @@ const prompts = {
     <h3>Full column statistics (<code>pg_stats</code>, PG 14+)</h3>
     <p>
       Adds column stats (<code>null_frac</code>, <code>n_distinct</code>, MCVs, histograms) and
-      sequence runtime values. Once <code>pg_read_all_data</code> is granted,{' '}
-      <code>pg_read_all_stats</code> is unnecessary. RLS-enabled tables still filter{' '}
-      <code>pg_stats</code> unless you also grant <code>BYPASSRLS</code>.
+      sequence runtime values. <code>sync</code> only reads <code>pg_stats</code> (covered by{' '}
+      <code>pg_read_all_data</code>), so <code>pg_read_all_stats</code> (which governs{' '}
+      <code>pg_stat_*</code> monitoring views) is not needed unless you query those views separately.
+      RLS-enabled tables still filter <code>pg_stats</code> unless you also grant{' '}
+      <code>BYPASSRLS</code>.
     </p>
     <CodeBlock code={tierBGrantSql} lang="sql" label="Full column statistics" />
 

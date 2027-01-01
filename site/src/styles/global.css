@@ -57,8 +57,8 @@ a:hover {
   text-underline-offset: 3px;
 }
 
-main p a:not(.btn):not(.badge):not(.control-btn),
-main li a:not(.btn):not(.badge):not(.control-btn) {
+main p a:not(.btn):not(.badge):not(.control-btn):not(.rule-link),
+main li a:not(.btn):not(.badge):not(.control-btn):not(.rule-link) {
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
@@ -75,23 +75,6 @@ kbd,
 .mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums slashed-zero;
-}
-
-/* Tactile mineral stoneware / matte paper grain overlay (feTurbulence fractalNoise) */
-.grain-layer {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 40;
-  opacity: 0.032;
-  mix-blend-mode: overlay;
-  background-size: 220px 220px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)' opacity='0.9'/%3E%3C/svg%3E");
-}
-
-[data-theme='light'] .grain-layer {
-  opacity: 0.022;
-  mix-blend-mode: multiply;
 }
 
 /* Stratified mineral depth bands with organic patina washes */

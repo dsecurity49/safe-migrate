@@ -99,11 +99,10 @@ pub fn parse_config(config_toml: Option<&str>, pg_version: Option<u32>) -> Resul
         _ => Config::default().with_stale_stats_days(36_500),
     };
 
+    // Match CLI `--assume-pg-version` precedence: explicit UI/flag selection overrides TOML.
     if let Some(version) = pg_version {
         let normalized = normalize_pg_version(version)?;
-        if config.assumed_postgres_version().is_none() {
-            config = config.with_assumed_postgres_version(normalized);
-        }
+        config = config.with_assumed_postgres_version(normalized);
     }
 
     api::validate_config(&config).map_err(|error| error.to_string())?;
@@ -397,11 +396,19 @@ mod tests {
 
         let cfg_with_explicit = parse_config(
             Some("stale_stats_days = 14\nassume_pg_version = 150000\n"),
-            Some(18),
+            None,
         )
         .expect("explicit config should parse");
         assert_eq!(cfg_with_explicit.stale_stats_days(), 14);
         assert_eq!(cfg_with_explicit.assumed_postgres_version(), Some(150_000));
+
+        let cfg_cli_override = parse_config(
+            Some("stale_stats_days = 14\nassume_pg_version = 150000\n"),
+            Some(18),
+        )
+        .expect("override config should parse");
+        assert_eq!(cfg_cli_override.stale_stats_days(), 14);
+        assert_eq!(cfg_cli_override.assumed_postgres_version(), Some(180_000));
     }
 
     #[test]

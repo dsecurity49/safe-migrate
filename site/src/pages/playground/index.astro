@@ -203,7 +203,6 @@ const bootstrapPayload = JSON.stringify({
               Checks not evaluated
             </button>
           </div>
-          <button type="button" id="pg-copy-pr" class="control-btn">Copy PR Comment</button>
         </div>
 
         <div class="pg-output-body">
@@ -213,6 +212,11 @@ const bootstrapPayload = JSON.stringify({
           <div id="pg-panel-json" role="tabpanel" aria-labelledby="pg-tab-json" data-pg-panel="json" hidden></div>
           <div id="pg-panel-markdown" role="tabpanel" aria-labelledby="pg-tab-markdown" data-pg-panel="markdown" hidden></div>
           <div id="pg-panel-not-evaluated" role="tabpanel" aria-labelledby="pg-tab-not-evaluated" data-pg-panel="not-evaluated" hidden></div>
+        </div>
+
+        <div class="pg-output-footer">
+          <span class="mono pg-output-footer-hint">Markdown ready for GitHub PR comments</span>
+          <button type="button" id="pg-copy-pr" class="control-btn">Copy PR Comment</button>
         </div>
       </div>
     </div>
@@ -354,6 +358,7 @@ const bootstrapPayload = JSON.stringify({
     align-items: center;
     justify-content: space-between;
     gap: 10px;
+    min-height: 44px;
     padding: 8px 12px;
     background: var(--surface-2);
     border-bottom: 1px solid var(--border-subtle);
@@ -430,9 +435,25 @@ const bootstrapPayload = JSON.stringify({
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 8px 10px;
+    min-height: 44px;
+    padding: 6px 10px;
     background: var(--surface-2);
     border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .pg-output-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    background: var(--surface-2);
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .pg-output-footer-hint {
+    font-size: 0.76rem;
+    color: var(--text-muted);
   }
 
   .pg-tabs {
