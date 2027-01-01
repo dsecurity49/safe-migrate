@@ -38,6 +38,10 @@
   color: var(--text-primary);
 }
 
+.docs-page :not(pre):not(a) > code {
+  color: color-mix(in oklch, var(--text-primary) 88%, var(--text-secondary) 12%);
+}
+
 /* Underline sub-nav so it never clashes with tabs or tier badges */
 .docs-subnav {
   display: flex;
