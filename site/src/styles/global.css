@@ -21,8 +21,7 @@ body {
   flex-direction: column;
   background-color: var(--bg);
   background-image:
-    radial-gradient(ellipse 90% 420px at 50% -110px, var(--atmos-wash), transparent 72%),
-    radial-gradient(ellipse 65% 360px at 88% 12%, var(--core-glow), transparent 74%);
+    radial-gradient(ellipse 85% 340px at 50% -100px, var(--atmos-wash), transparent 72%);
   color: var(--text-primary);
   overflow-x: clip;
 }
@@ -88,14 +87,14 @@ kbd,
   inset: 0;
   pointer-events: none;
   z-index: 40;
-  opacity: 0.095;
+  opacity: 0.032;
   mix-blend-mode: overlay;
   background-size: 220px 220px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)' opacity='0.9'/%3E%3C/svg%3E");
 }
 
 [data-theme='light'] .grain-layer {
-  opacity: 0.055;
+  opacity: 0.022;
   mix-blend-mode: multiply;
 }
 
@@ -109,9 +108,9 @@ kbd,
   position: relative;
   background-color: var(--strata-1);
   background-image: radial-gradient(
-    ellipse 80% 70% at 15% 0%,
-    color-mix(in oklch, var(--crust-terracotta) 10%, transparent),
-    transparent 70%
+    ellipse 80% 65% at 18% 0%,
+    color-mix(in oklch, var(--crust-terracotta) 4%, transparent),
+    transparent 72%
   );
   border-top: 1px solid var(--line-subtle);
   border-bottom: 1px solid var(--line-subtle);
@@ -122,8 +121,8 @@ kbd,
   position: relative;
   background-color: var(--strata-2);
   background-image: radial-gradient(
-    ellipse 75% 65% at 85% 15%,
-    color-mix(in oklch, var(--atmos-teal) 10%, transparent),
+    ellipse 75% 60% at 82% 10%,
+    color-mix(in oklch, var(--atmos-teal) 4%, transparent),
     transparent 72%
   );
   border-bottom: 1px solid var(--line-subtle);
@@ -189,7 +188,6 @@ kbd,
   background-color: color-mix(in oklch, var(--bg) 88%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border-top: 2px solid var(--brand);
   border-bottom: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-header);
   transition: transform 140ms ease;
@@ -300,9 +298,8 @@ button.mobile-nav-btn {
   border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
   box-shadow:
-    inset 0 1px 0 var(--bevel-strong),
-    0 3px 0 var(--btn-bevel),
-    0 4px 10px -4px rgba(0, 0, 0, 0.32);
+    inset 0 1px 0 var(--bevel-top),
+    0 1px 2px rgba(0, 0, 0, 0.14);
   min-height: 36px;
   min-width: 36px;
   padding: 0 13px;
@@ -325,19 +322,15 @@ button.mobile-nav-btn {
   background: var(--surface-hover);
   color: var(--text-primary);
   text-decoration: none;
-  transform: translateY(-1px);
   box-shadow:
     inset 0 1px 0 var(--bevel-strong),
-    0 4px 0 var(--btn-bevel),
-    0 7px 14px -5px rgba(0, 0, 0, 0.38);
+    0 2px 6px -2px rgba(0, 0, 0, 0.18);
 }
 
 .btn:active,
 .control-btn:active {
-  transform: translateY(2px);
-  box-shadow:
-    inset 0 1px 2px rgba(0, 0, 0, 0.28),
-    0 1px 0 var(--btn-bevel);
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.20);
 }
 
 .btn-primary {
@@ -345,9 +338,8 @@ button.mobile-nav-btn {
   color: var(--accent-fg);
   border-color: color-mix(in oklch, var(--brand) 82%, black 18%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 245, 235, 0.28),
-    0 3px 0 var(--brand-bevel),
-    0 6px 14px -4px rgba(193, 98, 77, 0.38);
+    inset 0 1px 0 rgba(255, 245, 235, 0.20),
+    0 1px 3px rgba(0, 0, 0, 0.22);
   font-weight: 600;
 }
 
@@ -355,18 +347,14 @@ button.mobile-nav-btn {
   background: var(--brand-hover);
   border-color: var(--brand-hover);
   color: var(--accent-fg);
-  transform: translateY(-1px);
   box-shadow:
-    inset 0 1px 0 rgba(255, 245, 235, 0.34),
-    0 4px 0 var(--brand-bevel),
-    0 9px 18px -4px rgba(193, 98, 77, 0.46);
+    inset 0 1px 0 rgba(255, 245, 235, 0.26),
+    0 2px 8px -2px rgba(0, 0, 0, 0.24);
 }
 
 .btn-primary:active {
-  transform: translateY(2px);
-  box-shadow:
-    inset 0 1px 3px rgba(0, 0, 0, 0.32),
-    0 1px 0 var(--brand-bevel);
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24);
 }
 
 button.control-btn.mobile-nav-btn {
@@ -588,12 +576,7 @@ button.control-btn.mobile-nav-btn {
 /* Deep Basalt Bedrock footer */
 .site-footer {
   background-color: var(--strata-3);
-  background-image: radial-gradient(
-    ellipse 60% 100% at 50% 110%,
-    var(--core-glow),
-    transparent 72%
-  );
-  border-top: 2px solid var(--strata-3-line);
+  border-top: 1px solid var(--strata-3-line);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   padding: 36px 0;
   margin-top: 0;

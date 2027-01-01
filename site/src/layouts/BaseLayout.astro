@@ -25,7 +25,7 @@ const {
   headerVariant = 'docs',
   canonicalPath = Astro.url.pathname,
   markdownTwinPath,
-  allowInlineStyles = true,
+  allowInlineStyles = false,
   pagefindIgnore = false,
 } = Astro.props;
 
@@ -255,30 +255,6 @@ const cspDirectives = [
         }
       });
 
-      // Auto-hide header on scroll down on desktop Home variant only, never while focused.
-      const header = document.getElementById('site-header');
-      const isCoarsePointer = window.matchMedia('(pointer: coarse)').matches;
-      if (header?.dataset.variant === 'home' && !isCoarsePointer) {
-        let lastY = window.scrollY;
-        window.addEventListener(
-          'scroll',
-          () => {
-            const currentY = window.scrollY;
-            if (header.matches(':focus-within') || mobileNavDialog?.open) {
-              header.classList.remove('is-hidden');
-              lastY = currentY;
-              return;
-            }
-            if (currentY > 96 && currentY > lastY) {
-              header.classList.add('is-hidden');
-            } else {
-              header.classList.remove('is-hidden');
-            }
-            lastY = currentY;
-          },
-          { passive: true },
-        );
-      }
     </script>
   </body>
 </html>

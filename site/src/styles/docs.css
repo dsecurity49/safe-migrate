@@ -1,6 +1,6 @@
 .docs-page {
   padding: 32px 20px 64px;
-  max-width: 920px;
+  max-width: 960px;
 }
 
 .docs-page h1 {
@@ -222,4 +222,34 @@
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
   }
+}
+
+.vs-eyebrow {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin: 0 0 10px;
+}
+
+.bench-meta {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.bench-section {
+  margin-top: 2rem;
+}
+
+.bench-submeta {
+  font-size: 0.85em;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.bench-tool-ver {
+  font-size: 0.82em;
+  color: var(--text-muted);
+}
+
+.bench-class {
+  font-size: 0.82em;
 }

@@ -156,156 +156,7 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
 
   <section class="hero-band">
     <div class="container hero">
-      <div class="hero-strata-stage" aria-hidden="true">
-        <svg viewBox="0 0 960 216" preserveAspectRatio="xMidYMid slice" class="hero-strata-svg">
-          <defs>
-            <linearGradient id="sky-atmos" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#13252c" />
-              <stop offset="48%" stop-color="#1f3b45" />
-              <stop offset="100%" stop-color="#2e525c" />
-            </linearGradient>
-            <radialGradient id="core-molten" cx="76%" cy="88%" r="48%">
-              <stop offset="0%" stop-color="#f2c45a" stop-opacity="0.92" />
-              <stop offset="42%" stop-color="#d97b38" stop-opacity="0.72" />
-              <stop offset="100%" stop-color="#7c3323" stop-opacity="0" />
-            </radialGradient>
-            <linearGradient id="plate-1" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#d2735c" />
-              <stop offset="100%" stop-color="#b85741" />
-            </linearGradient>
-            <linearGradient id="plate-2" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#c1624d" />
-              <stop offset="100%" stop-color="#9e4835" />
-            </linearGradient>
-            <linearGradient id="plate-3" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#ad513d" />
-              <stop offset="100%" stop-color="#873b2b" />
-            </linearGradient>
-            <linearGradient id="plate-4" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#944130" />
-              <stop offset="100%" stop-color="#6e2e21" />
-            </linearGradient>
-            <linearGradient id="plate-5" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#773224" />
-              <stop offset="100%" stop-color="#51221a" />
-            </linearGradient>
-            <linearGradient id="plate-6" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#4e261f" />
-              <stop offset="100%" stop-color="#2c1917" />
-            </linearGradient>
-            <filter id="stratum-drop" x="-10%" y="-15%" width="120%" height="145%">
-              <feDropShadow dx="0" dy="7" stdDeviation="6" flood-color="#120907" flood-opacity="0.58" />
-            </filter>
-            <filter id="mineral-stipple" x="0%" y="0%" width="100%" height="100%">
-              <feTurbulence type="fractalNoise" baseFrequency="0.72" numOctaves="3" stitchTiles="stitch" result="noise" />
-              <feColorMatrix type="saturate" values="0" in="noise" result="gray" />
-              <feComponentTransfer in="gray">
-                <feFuncA type="linear" slope="0.16" />
-              </feComponentTransfer>
-            </filter>
-          </defs>
-
-          <!-- Atmospheric upper horizon (Earth's Layers) -->
-          <rect width="960" height="216" fill="url(#sky-atmos)" />
-          <path d="M0,48 Q420,-6 960,54 L960,216 L0,216 Z" fill="#2c606d" fill-opacity="0.34" />
-          <path d="M0,74 Q440,18 960,76 L960,216 L0,216 Z" fill="#4f8b96" fill-opacity="0.22" />
-
-          <!-- Deep molten core cavern glow -->
-          <rect width="960" height="216" fill="url(#core-molten)" />
-
-          <!-- 7 paper-cut 3D terraced STRATUM plates with cast shadows & specular rims -->
-          <path
-            d="M0,36 L340,36 C410,36 445,86 508,92 C580,98 630,30 715,24 L960,18 L960,216 L0,216 Z"
-            fill="url(#plate-6)"
-            filter="url(#stratum-drop)"
-          />
-          <path
-            d="M0,56 L305,56 C380,56 416,112 492,118 C578,125 636,48 732,42 L960,36 L960,216 L0,216 Z"
-            fill="url(#plate-5)"
-            stroke="#f5dfd0"
-            stroke-opacity="0.16"
-            stroke-width="1"
-            filter="url(#stratum-drop)"
-          />
-          <path
-            d="M0,80 L272,80 C348,80 392,138 482,144 C578,150 644,72 748,64 L960,56 L960,216 L0,216 Z"
-            fill="url(#plate-4)"
-            stroke="#f5dfd0"
-            stroke-opacity="0.22"
-            stroke-width="1"
-            filter="url(#stratum-drop)"
-          />
-          <path
-            d="M0,104 L238,104 C318,104 374,162 478,168 C584,174 654,96 768,88 L960,80 L960,216 L0,216 Z"
-            fill="url(#plate-3)"
-            stroke="#f7e3d4"
-            stroke-opacity="0.26"
-            stroke-width="1"
-            filter="url(#stratum-drop)"
-          />
-          <path
-            d="M0,130 L205,130 C288,130 356,184 476,188 C592,192 670,122 792,114 L960,108 L960,216 L0,216 Z"
-            fill="url(#plate-2)"
-            stroke="#fae8da"
-            stroke-opacity="0.32"
-            stroke-width="1.2"
-            filter="url(#stratum-drop)"
-          />
-          <path
-            d="M0,158 L170,158 C258,158 338,200 472,204 C600,208 690,148 820,140 L960,134 L960,216 L0,216 Z"
-            fill="url(#plate-1)"
-            stroke="#fff1e6"
-            stroke-opacity="0.38"
-            stroke-width="1.3"
-            filter="url(#stratum-drop)"
-          />
-          <path
-            d="M620,216 C695,180 778,166 868,164 L960,162 L960,216 Z"
-            fill="#d97b5f"
-            stroke="#fff4eb"
-            stroke-opacity="0.42"
-            stroke-width="1.2"
-            filter="url(#stratum-drop)"
-          />
-
-          <!-- Mineral stoneware grain overlay inside stage -->
-          <rect width="960" height="216" filter="url(#mineral-stipple)" />
-
-          <!-- Earth's Layers scientific cross-section depth probe spine -->
-          <g stroke="#f2ece4" stroke-opacity="0.62" stroke-width="1" fill="none">
-            <line x1="28" y1="22" x2="28" y2="192" />
-            <line x1="22" y1="26" x2="40" y2="26" />
-            <line x1="22" y1="78" x2="40" y2="78" />
-            <line x1="22" y1="132" x2="40" y2="132" />
-            <line x1="22" y1="186" x2="40" y2="186" />
-            <circle cx="28" cy="26" r="2.2" fill="#8ad4df" stroke="none" />
-            <circle cx="28" cy="78" r="2.2" fill="#f2ece4" stroke="none" />
-            <circle cx="28" cy="132" r="2.2" fill="#f2c45a" stroke="none" />
-            <circle cx="28" cy="186" r="2.5" fill="#fff4eb" stroke="none" />
-          </g>
-        </svg>
-
-        <div class="hero-depth-readout mono">
-          <div class="depth-row">
-            <span class="depth-km">0 KM · SURFACE</span>
-            <span class="depth-role">STATIC SQL AST</span>
-          </div>
-          <div class="depth-row">
-            <span class="depth-km">-40 KM · CRUST</span>
-            <span class="depth-role">ENCRYPTED CATALOG CACHE</span>
-          </div>
-          <div class="depth-row">
-            <span class="depth-km">-2,885 KM · MANTLE</span>
-            <span class="depth-role">PG 14-19 LOCK QUEUES</span>
-          </div>
-          <div class="depth-row">
-            <span class="depth-km">-6,370 KM · CORE</span>
-            <span class="depth-role">ZERO-TRUST PR GATE</span>
-          </div>
-        </div>
-
-        <div class="hero-stage-stamp mono">STRATUM CROSS-SECTION · PG 14-19</div>
-      </div>
+      <div class="hero-accent-rule" aria-hidden="true"></div>
 
       <h1>Catch locking PostgreSQL migrations before they hit production.</h1>
       <p class="hero-lead">
@@ -347,17 +198,9 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     </div>
   </section>
 
-  <div class="strata-seam seam-to-crust" aria-hidden="true">
-    <svg viewBox="0 0 1440 36" preserveAspectRatio="none">
-      <path d="M0,24 C260,4 540,34 860,16 C1120,2 1310,22 1440,14 L1440,36 L0,36 Z" fill="var(--strata-1)" />
-      <path d="M0,24 C260,4 540,34 860,16 C1120,2 1310,22 1440,14" fill="none" stroke="var(--crust-terracotta)" stroke-opacity="0.38" stroke-width="1.5" />
-    </svg>
-  </div>
-
   <section class="strata-band-1 wb-band" aria-labelledby="wb-heading">
     <div class="container wb-section">
       <div class="section-head">
-        <span class="section-eyebrow mono">01 // CRUST · TABLE-SIZE DEPTH PROBE</span>
         <h2 id="wb-heading">Same SQL, different table size</h2>
         <p class="section-sub">
           Drag the table-size slider below to see how the verdict changes when{' '}
@@ -460,12 +303,10 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   <section class="strata-band-2 why-band" aria-labelledby="why-heading">
     <div class="container why-section">
       <div class="section-head">
-        <span class="section-eyebrow mono">02 // MANTLE · STRATIFIED ANALYSIS LAYERS</span>
         <h2 id="why-heading">Why syntax checks alone miss real outages</h2>
       </div>
       <div class="why-grid">
         <article class="why-col why-layer-crust">
-          <span class="why-depth-tag mono">LAYER 01 · TRANSACTION CRUST</span>
           <h3>Follows the transaction</h3>
           <p>
             Migrations rarely fail on a single isolated statement. <code>safe-migrate</code> simulates
@@ -474,7 +315,6 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
           </p>
         </article>
         <article class="why-col why-layer-mantle">
-          <span class="why-depth-tag mono">LAYER 02 · CATALOG MANTLE</span>
           <h3>Knows what depends on the table</h3>
           <p>
             Because it reads a snapshot of your real catalog, it knows which columns are indexed,
@@ -483,7 +323,6 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
           </p>
         </article>
         <article class="why-col why-layer-core">
-          <span class="why-depth-tag mono">LAYER 03 · VERDICT CORE</span>
           <h3>Tells you when it is guessing</h3>
           <p>
             Every run returns one of four verdicts (<code>HALT</code>, <code>CAUTIOUS</code>,{' '}
@@ -502,7 +341,6 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   <section class="strata-band-0 ci-band" aria-labelledby="ci-heading">
     <div class="container ci-section">
       <div class="section-head">
-        <span class="section-eyebrow mono">03 // CORE · BEDROCK CI ROLLOUT</span>
         <h2 id="ci-heading">Roll it out in CI without blocking merges on day one</h2>
         <p class="section-sub">
           Start in advisory mode on pull requests, add the encrypted baseline sync once the team
@@ -578,70 +416,19 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     max-width: 960px;
   }
 
-  /* 3D paper-cut STRATUM geological stage + Earth's Layers cross-section probe */
-  .hero-strata-stage {
-    position: relative;
-    height: 196px;
-    border-radius: var(--radius-lg);
-    overflow: hidden;
-    margin-bottom: 26px;
-    border: 1px solid color-mix(in oklch, var(--crust-terracotta) 35%, var(--border-subtle));
-    box-shadow:
-      inset 0 1px 0 rgba(255, 248, 238, 0.24),
-      0 22px 44px -22px rgba(8, 5, 4, 0.72),
-      0 6px 16px -4px rgba(8, 5, 4, 0.42);
-  }
-
-  .hero-strata-svg {
-    width: 100%;
-    height: 100%;
-    display: block;
-  }
-
-  .hero-depth-readout {
-    position: absolute;
-    inset: 14px auto 14px 48px;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    pointer-events: none;
-  }
-
-  .depth-row {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-    line-height: 1.1;
-    text-shadow: 0 1px 3px rgba(8, 5, 4, 0.75);
-  }
-
-  .depth-km {
-    font-size: 0.67rem;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    color: #f2ece4;
-    min-width: 128px;
-  }
-
-  .depth-role {
-    font-size: 0.65rem;
-    letter-spacing: 0.06em;
-    color: rgba(242, 236, 228, 0.82);
-  }
-
-  .hero-stage-stamp {
-    position: absolute;
-    right: 16px;
-    bottom: 12px;
-    font-size: 0.64rem;
-    letter-spacing: 0.1em;
-    color: #fff4eb;
-    background: rgba(20, 15, 13, 0.56);
-    border: 1px solid rgba(255, 244, 235, 0.22);
-    backdrop-filter: blur(6px);
-    padding: 3px 9px;
-    border-radius: var(--radius-sm);
-    pointer-events: none;
+  /* Restrained 3px mineral horizon rule */
+  .hero-accent-rule {
+    width: 72px;
+    height: 3px;
+    border-radius: 2px;
+    margin-bottom: 22px;
+    background: linear-gradient(
+      90deg,
+      var(--atmos-teal) 0%,
+      var(--crust-terracotta) 58%,
+      var(--mantle-ochre) 100%
+    );
+    opacity: 0.9;
   }
 
   .hero h1 {
@@ -728,24 +515,6 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
   }
 
   @media (max-width: 640px) {
-    .hero-strata-stage {
-      height: 142px;
-    }
-
-    .hero-depth-readout {
-      inset: 10px auto 10px 36px;
-    }
-
-    .depth-km {
-      font-size: 0.6rem;
-      min-width: 108px;
-    }
-
-    .depth-role,
-    .hero-stage-stamp {
-      display: none;
-    }
-
     .install-cmd-row {
       flex-direction: column;
       align-items: stretch;
@@ -773,10 +542,6 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     display: flex;
     flex-wrap: wrap;
     gap: 10px;
-  }
-
-  .seam-to-crust {
-    margin-bottom: -1px;
   }
 
   .wb-section,
@@ -926,11 +691,9 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     width: 22px;
     height: 22px;
     border-radius: 50%;
-    background: radial-gradient(circle at 38% 35%, #fff5ec 0%, var(--accent) 44%, var(--brand-bevel) 100%);
+    background: var(--accent);
     border: 2px solid var(--surface-1);
-    box-shadow:
-      0 2px 6px rgba(0, 0, 0, 0.48),
-      0 0 0 1px var(--border-control);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
     cursor: grab;
     transition: transform 90ms ease, box-shadow 90ms ease;
   }
@@ -948,11 +711,9 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     width: 22px;
     height: 22px;
     border-radius: 50%;
-    background: radial-gradient(circle at 38% 35%, #fff5ec 0%, var(--accent) 44%, var(--brand-bevel) 100%);
+    background: var(--accent);
     border: 2px solid var(--surface-1);
-    box-shadow:
-      0 2px 6px rgba(0, 0, 0, 0.48),
-      0 0 0 1px var(--border-control);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
     cursor: grab;
   }
 
@@ -1171,24 +932,22 @@ const grantFullStatsSql = `GRANT pg_read_all_data TO safe_migrate_ro; -- or per-
     content: '';
     position: absolute;
     inset: 0 0 auto 0;
-    height: 4px;
+    height: 2px;
   }
 
   .why-layer-crust::before {
-    background: linear-gradient(90deg, var(--atmos-teal), color-mix(in oklch, var(--atmos-teal) 55%, var(--crust-terracotta)));
+    background: var(--atmos-teal);
+    opacity: 0.72;
   }
 
   .why-layer-mantle::before {
-    background: linear-gradient(90deg, var(--crust-terracotta), var(--mantle-ochre));
+    background: var(--crust-terracotta);
+    opacity: 0.82;
   }
 
   .why-layer-core::before {
-    background: linear-gradient(90deg, var(--mantle-ochre), var(--core-amber));
-  }
-
-  .why-col:hover {
-    transform: translateY(-2px);
-    box-shadow: var(--shadow-plate-hover);
+    background: var(--mantle-ochre);
+    opacity: 0.82;
   }
 
   .why-depth-tag {

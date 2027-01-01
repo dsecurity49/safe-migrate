@@ -27,16 +27,16 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
 
     {results && (
       <>
-        <p class="mono" style="font-size: 0.82rem; color: var(--text-muted);">
+        <p class="mono bench-meta">
           Generated {results.generated_at} · {results.corpus_total_cases} unique SQL cases · PG{' '}
           {results.by_pg_version.map((r) => r.pg_version).join(' / ')}
         </p>
 
         {results.by_pg_version.map((run) => (
-          <section style="margin-top: 2rem;">
+          <section class="bench-section">
             <h2>
               PostgreSQL {run.pg_major}{' '}
-              <span class="mono" style="font-size: 0.85em; font-weight: 400; color: var(--text-muted);">
+              <span class="mono bench-submeta">
                 ({run.pg_version} · {run.total_cases} cases: {run.unsafe_cases} unsafe, {run.safe_cases} safe · safe-migrate sync {run.sync_ms.toFixed(1)}ms)
               </span>
             </h2>
@@ -61,11 +61,11 @@ const corpusUrl = `${REPO_URL}/tree/main/site/benchmarks`;
                     <tr>
                       <td>
                         <strong>{row.tool}</strong>{' '}
-                        <span class="mono" style="font-size: 0.82em; color: var(--text-muted);">
+                        <span class="mono bench-tool-ver">
                           {row.version}
                         </span>
                       </td>
-                      <td class="mono" style="font-size: 0.82em;">{row.guarantee_class}</td>
+                      <td class="mono bench-class">{row.guarantee_class}</td>
                       <td class="mono">{row.errors}</td>
                       <td class="mono">{row.precision_pct.toFixed(1)}%</td>
                       <td class="mono">{row.recall_pct.toFixed(1)}%</td>

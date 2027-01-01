@@ -25,11 +25,11 @@
 
   /* Earth's Layers geological depth accents */
   --atmos-teal: oklch(0.66 0.088 205);
-  --atmos-wash: oklch(0.32 0.052 208 / 0.24);
+  --atmos-wash: oklch(0.32 0.048 208 / 0.14);
   --crust-terracotta: oklch(0.575 0.128 32);
   --mantle-ochre: oklch(0.63 0.118 56);
   --core-amber: oklch(0.80 0.145 84);
-  --core-glow: oklch(0.76 0.14 72 / 0.18);
+  --core-glow: oklch(0.76 0.12 72 / 0.08);
 
   /* Functional surfaces */
   --surface-raised: oklch(0.228 0.015 224);
@@ -38,9 +38,9 @@
   --surface-hover: oklch(0.275 0.016 222);
 
   /* Tactile material gradients, bevels & physical cast shadows */
-  --bevel-top: rgba(255, 248, 238, 0.085);
-  --bevel-strong: rgba(255, 248, 238, 0.14);
-  --bevel-bottom: rgba(6, 9, 12, 0.55);
+  --bevel-top: rgba(255, 248, 238, 0.055);
+  --bevel-strong: rgba(255, 248, 238, 0.09);
+  --bevel-bottom: rgba(6, 9, 12, 0.35);
   --surface-plate-grad: linear-gradient(
     180deg,
     color-mix(in oklch, var(--surface-raised) 100%, white 3.5%) 0%,
@@ -58,17 +58,14 @@
   );
   --shadow-plate:
     inset 0 1px 0 var(--bevel-top),
-    0 14px 32px -18px rgba(4, 7, 10, 0.72),
-    0 3px 8px -2px rgba(4, 7, 10, 0.48);
+    0 8px 20px -14px rgba(4, 7, 10, 0.52);
   --shadow-plate-hover:
     inset 0 1px 0 var(--bevel-strong),
-    0 18px 38px -16px rgba(4, 7, 10, 0.8),
-    0 5px 12px -2px rgba(4, 7, 10, 0.52);
+    0 10px 24px -14px rgba(4, 7, 10, 0.60);
   --shadow-well:
-    inset 0 2px 9px rgba(3, 6, 9, 0.65),
-    inset 0 1px 2px rgba(3, 6, 9, 0.55),
+    inset 0 1px 4px rgba(3, 6, 9, 0.42),
     0 1px 0 var(--bevel-top);
-  --shadow-header: 0 8px 24px -16px rgba(3, 6, 9, 0.78);
+  --shadow-header: 0 4px 16px -14px rgba(3, 6, 9, 0.55);
 
   /* Ink hierarchy (Strata Cream tint) */
   --ink-primary: oklch(0.945 0.012 78);
@@ -141,7 +138,7 @@
 
   --max-width: 1120px;
   --header-home-h: 56px;
-  --header-docs-h: 52px;
+  --header-docs-h: 56px;
 }
 
 [data-theme='light'] {
@@ -151,22 +148,22 @@
   --strata-0: oklch(0.945 0.012 78);
   --strata-1: oklch(0.905 0.018 72);
   --strata-2: oklch(0.875 0.014 220);
-  --strata-3: oklch(0.32 0.018 222);
-  --strata-3-ink: oklch(0.945 0.012 78);
-  --strata-3-secondary: oklch(0.82 0.012 78);
-  --strata-3-muted: oklch(0.71 0.012 78);
-  --strata-3-line: oklch(0.42 0.016 222);
-  --strata-3-accent: oklch(0.77 0.13 34);
+  --strata-3: oklch(0.905 0.016 74);
+  --strata-3-ink: oklch(0.26 0.018 222);
+  --strata-3-secondary: oklch(0.39 0.018 222);
+  --strata-3-muted: oklch(0.44 0.016 220);
+  --strata-3-line: oklch(0.82 0.014 76);
+  --strata-3-accent: oklch(0.47 0.138 32);
   --strata-3-well: oklch(0.24 0.016 222);
   --strata-3-well-bar: oklch(0.275 0.016 222);
 
   /* Earth's Layers geological depth accents (light paper-board tuning) */
   --atmos-teal: oklch(0.46 0.085 205);
-  --atmos-wash: oklch(0.74 0.055 205 / 0.16);
+  --atmos-wash: oklch(0.74 0.045 205 / 0.10);
   --crust-terracotta: oklch(0.55 0.135 32);
   --mantle-ochre: oklch(0.55 0.118 58);
   --core-amber: oklch(0.72 0.14 80);
-  --core-glow: oklch(0.75 0.13 70 / 0.14);
+  --core-glow: oklch(0.75 0.10 70 / 0.06);
 
   --surface-raised: oklch(0.975 0.008 78);
   --surface-well: oklch(0.245 0.016 222);
@@ -194,17 +191,14 @@
   );
   --shadow-plate:
     inset 0 1px 0 var(--bevel-top),
-    0 12px 28px -18px rgba(42, 34, 24, 0.24),
-    0 2px 6px -1px rgba(42, 34, 24, 0.12);
+    0 6px 18px -14px rgba(42, 34, 24, 0.18);
   --shadow-plate-hover:
     inset 0 1px 0 var(--bevel-strong),
-    0 16px 34px -16px rgba(42, 34, 24, 0.30),
-    0 4px 10px -2px rgba(42, 34, 24, 0.15);
+    0 8px 22px -14px rgba(42, 34, 24, 0.22);
   --shadow-well:
-    inset 0 2px 8px rgba(10, 14, 18, 0.52),
-    inset 0 1px 2px rgba(10, 14, 18, 0.42),
-    0 1px 0 rgba(255, 255, 255, 0.65);
-  --shadow-header: 0 8px 22px -18px rgba(42, 34, 24, 0.22);
+    inset 0 1px 4px rgba(10, 14, 18, 0.34),
+    0 1px 0 rgba(255, 255, 255, 0.55);
+  --shadow-header: 0 4px 16px -14px rgba(42, 34, 24, 0.14);
 
   /* Deep Charcoal (#3E4A50) & Mineral Gray (#5D686E) inks */
   --ink-primary: oklch(0.26 0.018 222);
