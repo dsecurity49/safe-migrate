@@ -477,7 +477,7 @@ impl Rule for DropDatabaseRule {
         ViolationTier::Tier1
     }
     fn recipe(&self) -> &'static str {
-        "DROP DATABASE is an irreversible, high-blast-radius operation that destroys the entire database context."
+        "Remove DROP DATABASE from migrations and decommission databases out of band after verifying backups and active connections."
     }
 
     fn evaluates_when_unresolved(
@@ -644,7 +644,7 @@ impl Rule for ReversibilityRule {
         ViolationTier::Tier1
     }
     fn recipe(&self) -> &'static str {
-        "This operation is irreversible. Ensure backups are available."
+        "Stop reading and writing the object in app code first, verify backups, and drop or rename it in a separate follow-up migration."
     }
     fn evaluates_when_unresolved(
         &self,

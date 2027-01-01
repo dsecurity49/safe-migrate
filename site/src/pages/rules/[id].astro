@@ -28,8 +28,8 @@ const fixtureBaseUrl = rule.fixture_dir
 ---
 
 <BaseLayout
-  title={`${rule.id} — ${rule.title} | safe-migrate`}
-  description={rule.summary}
+  title={`${rule.id} - ${rule.title} | safe-migrate`}
+  description={rule.overview}
   headerVariant="docs"
   canonicalPath={`/rules/${rule.id}/`}
   markdownTwinPath={`/rules/${rule.id}.md`}
@@ -52,7 +52,7 @@ const fixtureBaseUrl = rule.fixture_dir
     </div>
 
     <h1>{rule.title}</h1>
-    <p class="thesis">{rule.summary}</p>
+    <p class="thesis">{rule.overview}</p>
 
     <div class="action-bar">
       <a class="btn btn-primary" href={playgroundHref}>Open in Playground →</a>
@@ -78,16 +78,7 @@ const fixtureBaseUrl = rule.fixture_dir
       <div class="diff-col">
         <div class="diff-heading">
           <span class={`badge ${tier.badgeClass}`}>Breaks prod</span>
-          {fixtureBaseUrl && rule.unsafe_file && (
-            <a
-              class="mono fixture-link"
-              href={`${fixtureBaseUrl}/${rule.unsafe_file}`}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {rule.unsafe_file}
-            </a>
-          )}
+          <span class="mono diff-caption">Flagged pattern</span>
         </div>
         <CodeBlock code={rule.unsafe_sql} lang="sql" label="Unsafe SQL" />
       </div>
@@ -95,24 +86,33 @@ const fixtureBaseUrl = rule.fixture_dir
       <div class="diff-col">
         <div class="diff-heading">
           <span class="badge badge-safe">Safe rewrite</span>
-          {fixtureBaseUrl && rule.safe_file && (
-            <a
-              class="mono fixture-link"
-              href={`${fixtureBaseUrl}/${rule.safe_file}`}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {rule.safe_file}
-            </a>
-          )}
+          <span class="mono diff-caption">Production-safe alternative</span>
         </div>
         <CodeBlock code={rule.safe_sql} lang="sql" label="Safe SQL" />
       </div>
     </section>
 
     <section class="detail-section">
-      <h2>Remediation</h2>
-      <p class="recipe-text">{rule.recipe}</p>
+      <h2>What happens in Postgres</h2>
+      <p class="prose-body">{rule.why_it_breaks}</p>
+    </section>
+
+    <section class="detail-section">
+      <h2>When this rule fires</h2>
+      <ul class="detail-list">
+        {rule.when_it_fires.map((item) => (
+          <li>{item}</li>
+        ))}
+      </ul>
+    </section>
+
+    <section class="detail-section">
+      <h2>How to fix it</h2>
+      <ol class="detail-list detail-steps">
+        {rule.how_to_fix.map((step) => (
+          <li>{step}</li>
+        ))}
+      </ol>
     </section>
 
     <section class="detail-section">
@@ -123,6 +123,30 @@ const fixtureBaseUrl = rule.fixture_dir
           : 'Opt-in rule (disabled by default). Enable it explicitly in safe-migrate.toml:'}
       </p>
       <CodeBlock code={rule.toml_snippet} lang="toml" label="safe-migrate.toml" />
+      {fixtureBaseUrl && (rule.unsafe_file || rule.safe_file) && (
+        <p class="fixture-footer mono">
+          <span>Regression test fixtures on GitHub:</span>
+          {rule.unsafe_file && (
+            <a
+              href={`${fixtureBaseUrl}/${rule.unsafe_file}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {rule.unsafe_file}
+            </a>
+          )}
+          {rule.unsafe_file && rule.safe_file && <span aria-hidden="true">·</span>}
+          {rule.safe_file && (
+            <a
+              href={`${fixtureBaseUrl}/${rule.safe_file}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {rule.safe_file}
+            </a>
+          )}
+        </p>
+      )}
     </section>
 
     {related.length > 0 && (
@@ -184,6 +208,7 @@ const fixtureBaseUrl = rule.fixture_dir
   .thesis {
     margin: 0 0 22px;
     font-size: 1.04rem;
+    line-height: 1.6;
     color: var(--text-secondary);
     max-width: 72ch;
   }
@@ -214,7 +239,7 @@ const fixtureBaseUrl = rule.fixture_dir
     margin-bottom: 6px;
   }
 
-  .fixture-link {
+  .diff-caption {
     font-size: 0.76rem;
     color: var(--text-muted);
   }
@@ -230,11 +255,33 @@ const fixtureBaseUrl = rule.fixture_dir
     font-size: 1.18rem;
   }
 
-  .recipe-text,
+  .prose-body,
   .config-note {
     margin: 0 0 12px;
+    line-height: 1.65;
     color: var(--text-secondary);
     max-width: 74ch;
+  }
+
+  .detail-list {
+    margin: 0;
+    padding-left: 1.25rem;
+    color: var(--text-secondary);
+    max-width: 74ch;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    line-height: 1.6;
+  }
+
+  .fixture-footer {
+    margin: 14px 0 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.78rem;
+    color: var(--text-muted);
   }
 
   .related-list {

@@ -20,9 +20,9 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
       </p>
       <h1>Rules Reference</h1>
       <p class="rules-lead">
-        Generated directly from <code>safe-migrate rules --json</code> and paired{' '}
-        <code>live_tests/</code> SQL fixtures. Every rule opens in the browser Playground against
-        the real catalog snapshot.
+        All {counts.total} PostgreSQL 14-19 migration checks with lock behavior, matched before/after
+        SQL, and step-by-step rewrites. Every rule opens in the browser Playground against the real
+        catalog snapshot.
       </p>
     </header>
 
@@ -69,7 +69,7 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
     <ul id="rules-list" class="rules-list">
       {rules.map((rule) => {
         const tier = tierMeta(rule.default_tier);
-        const searchText = `${rule.id} ${rule.title} ${rule.summary} ${rule.impact} ${rule.category_label}`.toLowerCase();
+        const searchText = `${rule.id} ${rule.title} ${rule.overview} ${rule.impact} ${rule.category_label}`.toLowerCase();
         return (
           <li
             class="rule-row"
@@ -91,7 +91,7 @@ const { counts, categories, rules, secondary_rules } = rulesCatalog;
                 </div>
               </div>
               <div class="rule-title">{rule.title}</div>
-              <p class="rule-summary">{rule.summary}</p>
+              <p class="rule-summary">{rule.overview}</p>
             </a>
           </li>
         );

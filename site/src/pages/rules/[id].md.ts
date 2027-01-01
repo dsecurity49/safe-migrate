@@ -7,6 +7,10 @@ interface PrimaryRule {
   id: string;
   title: string;
   summary: string;
+  overview: string;
+  why_it_breaks: string;
+  when_it_fires: string[];
+  how_to_fix: string[];
   impact: string;
   category_label: string;
   default_tier: string;
@@ -47,23 +51,31 @@ export const GET: APIRoute = ({ props }) => {
     `- Category: ${rule.category_label} (${rule.impact})`,
     `- Default tier: ${rule.default_tier} (${status})`,
     '',
-    rule.summary,
+    rule.overview,
     '',
-    '## Remediation',
-    '',
-    rule.recipe,
-    '',
-    '## Unsafe SQL',
+    '## Breaks prod (Unsafe SQL)',
     '',
     '```sql',
     rule.unsafe_sql.trim(),
     '```',
     '',
-    '## Safe Rewrite',
+    '## Safe rewrite',
     '',
     '```sql',
     rule.safe_sql.trim(),
     '```',
+    '',
+    '## What happens in Postgres',
+    '',
+    rule.why_it_breaks,
+    '',
+    '## When this rule fires',
+    '',
+    ...rule.when_it_fires.map((item) => `- ${item}`),
+    '',
+    '## How to fix it',
+    '',
+    ...rule.how_to_fix.map((step, i) => `${i + 1}. ${step}`),
     '',
     '## Configuration (`safe-migrate.toml`)',
     '',

@@ -299,7 +299,7 @@ impl Rule for RequireConcurrentReindexRule {
     }
 
     fn recipe(&self) -> &'static str {
-        "Reindexing a table or index without `concurrently` holds a lock that blocks writes (and reads, for some targets) for the duration. Use `CONCURRENTLY` where PostgreSQL allows it."
+        "Use REINDEX INDEX CONCURRENTLY or REINDEX TABLE CONCURRENTLY outside a transaction block so reads and writes are not blocked."
     }
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {

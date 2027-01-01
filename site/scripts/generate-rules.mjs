@@ -8,6 +8,7 @@ const siteDir = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(siteDir, '..');
 const liveTestsDir = path.join(repoRoot, 'live_tests');
 const registryPath = path.join(repoRoot, 'src', '_internal', 'rules', 'registry.rs');
+const ruleDocsPath = path.join(siteDir, 'src', 'data', 'rule-docs.json');
 const outPath = path.join(siteDir, 'src', 'data', 'rules-catalog.json');
 
 const LEGACY_SKIP_DIRS = new Set([
@@ -103,83 +104,12 @@ const CURATED_FIXTURE_FILES = {
   'concurrent-in-transaction': { safeFile: 'safe_003_create_concurrently.sql' },
 };
 
-const CURATED_DOC_EXAMPLES = {
-  'irreversible-migration': {
-    safeSql: '-- Keep the column during rollout, stop reading/writing it in app code,\n-- then drop it in a separate follow-up migration after verification.\nALTER TABLE orders ALTER COLUMN legacy_code DROP NOT NULL;',
-  },
-  'table-lock': {
-    safeSql: '-- Avoid explicit LOCK TABLE in ACCESS EXCLUSIVE mode; rely on row-level\n-- locks or set a bounded lock_timeout before DDL.\nSET lock_timeout = \'2s\';\nSELECT id FROM test_table WHERE id = 1 FOR UPDATE;',
-  },
-  'drop-database': {
-    safeSql: '-- Drop databases out-of-band during planned decommission, not inside\n-- application schema migrations.\nSELECT current_database();',
-  },
-  'create-table-as-select': {
-    safeSql: 'CREATE TABLE orders_archive (LIKE orders INCLUDING DEFAULTS);\n-- Backfill in bounded primary-key batches outside the DDL transaction:\nINSERT INTO orders_archive SELECT * FROM orders WHERE id > 0 AND id <= 5000;',
-  },
-  'lock-risk': {
-    safeSql: 'SET lock_timeout = \'2s\';\nALTER TABLE parent ADD CONSTRAINT chk_positive CHECK (id > 0) NOT VALID;\nALTER TABLE parent VALIDATE CONSTRAINT chk_positive;',
-  },
-  'restrictive-policy': {
-    safeSql: '-- Ensure at least one intentional permissive policy grants baseline access\n-- before layering a narrower RESTRICTIVE policy for the target role.\nCREATE POLICY p_tenant_allow ON test_table AS PERMISSIVE FOR SELECT TO app_user USING (tenant_id = current_setting(\'app.tenant_id\')::int);\nCREATE POLICY p_active_only ON test_table AS RESTRICTIVE FOR SELECT TO app_user USING (deleted_at IS NULL);',
-  },
-  'disable-trigger': {
-    safeSql: '-- Keep triggers enabled during migrations; scope bulk backfills with a\n-- guarded condition inside the trigger instead of DISABLE TRIGGER ALL.\nALTER TABLE test_table ENABLE TRIGGER USER;',
-  },
-  'broken-compute': {
-    safeSql: '-- Update dependent triggers, views, or generated columns before changing\n-- or dropping a referenced function signature.\nCREATE OR REPLACE FUNCTION calc_total(a integer, b integer) RETURNS integer\nLANGUAGE sql IMMUTABLE AS $$ SELECT a + b $$;',
-  },
-  'function-volatility-change': {
-    safeSql: '-- Keep IMMUTABLE functions stable for existing expression indexes;\n-- introduce a new versioned function if volatility must change.\nCREATE OR REPLACE FUNCTION normalize_code_v2(v text) RETURNS text\nLANGUAGE sql STABLE AS $$ SELECT lower(v) $$;',
-  },
-  'alter-type-add-value-txn': {
-    unsafeSql: 'BEGIN;\nALTER TYPE my_enum ADD VALUE \'d\';\nINSERT INTO test_table (status) VALUES (\'d\'); -- SQLSTATE 55P04 on PG 12-19\nCOMMIT;',
-    safeSql: '-- Commit ADD VALUE before referencing the new enum label in DML/defaults:\nALTER TYPE my_enum ADD VALUE IF NOT EXISTS \'d\';',
-  },
-  'unindexed-fk-cascade-scan': {
-    safeSql: 'CREATE INDEX CONCURRENTLY idx_cascade_child_parent_id ON cascade_child (parent_id);\nDELETE FROM test_table WHERE id = 1;',
-  },
-  'dml-after-access-exclusive-lock': {
-    safeSql: '-- Split DDL and data backfill into separate transactions so locks are not held across DML:\nSET lock_timeout = \'2s\';\nALTER TABLE test_table ADD COLUMN note text;',
-  },
-  'subscription-uncoordinated-teardown': {
-    safeSql: '-- On the subscriber cluster first, drop or alter the subscription:\n-- DROP SUBSCRIPTION sub_app;\n-- Then drop the upstream publication on the publisher:\nDROP PUBLICATION pub_app;',
-  },
-  'missing-fk-index': {
-    safeSql: 'CREATE TABLE child_orders (\n  id integer PRIMARY KEY,\n  parent_id integer NOT NULL REFERENCES parent_accounts(id)\n);\nCREATE INDEX idx_child_orders_parent_id ON child_orders (parent_id);',
-  },
-  'drop-generated-expression': {
-    safeSql: '-- On PG 18+, DROP EXPRESSION only applies to STORED generated columns and takes ACCESS EXCLUSIVE.\nSET lock_timeout = \'2s\';\nALTER TABLE test_table ADD COLUMN notes_manual text;',
-  },
-  'nulls-not-distinct-nullable': {
-    safeSql: '-- PostgreSQL 15+ NULLS NOT DISTINCT treats multiple NULLs as duplicates;\n-- pair it with NOT NULL or verify existing rows contain at most one NULL.\nCREATE TABLE emails (id integer PRIMARY KEY, email text NOT NULL UNIQUE);',
-  },
-  'fk-restrict-sqlstate-change': {
-    safeSql: '-- On PostgreSQL 18+, ON DELETE RESTRICT raises SQLSTATE 23001 instead of 23503.\n-- Use ON DELETE NO ACTION if callers match 23503, or handle both SQLSTATEs.\nALTER TABLE child_orders ADD CONSTRAINT fk_parent FOREIGN KEY (parent_id) REFERENCES parent_accounts(id) ON DELETE NO ACTION NOT VALID;',
-  },
-  'btree-index-row-size': {
-    safeSql: '-- Index a bounded prefix/hash expression or use GIN tsvector instead of indexing unbounded text in B-tree:\nCREATE INDEX CONCURRENTLY idx_articles_body_fts ON articles USING gin (to_tsvector(\'english\', body));',
-  },
-  'require-explicit-fk-on-delete': {
-    safeSql: 'ALTER TABLE child_orders\n  ADD CONSTRAINT fk_child_parent\n  FOREIGN KEY (parent_id) REFERENCES parent_accounts(id)\n  ON DELETE RESTRICT NOT VALID;',
-  },
-  'rls-default-deny': {
-    safeSql: 'ALTER TABLE accounts ENABLE ROW LEVEL SECURITY;\nCREATE POLICY accounts_all_tenant ON accounts FOR ALL TO app_user\n  USING (tenant_id = current_setting(\'app.tenant_id\')::int)\n  WITH CHECK (tenant_id = current_setting(\'app.tenant_id\')::int);',
-  },
-  'quadratic-offset-backfill': {
-    safeSql: '-- Use keyset pagination instead of OFFSET for O(N) backfills:\nUPDATE orders SET status = \'migrated\'\nWHERE id IN (SELECT id FROM orders WHERE id > $last_id ORDER BY id LIMIT 1000);',
-  },
-  'blocking-mat-view-refresh': {
-    unsafeSql: 'REFRESH MATERIALIZED VIEW daily_sales_summary;',
-    safeSql: 'CREATE UNIQUE INDEX CONCURRENTLY idx_daily_sales_summary_id ON daily_sales_summary (id);\nREFRESH MATERIALIZED VIEW CONCURRENTLY daily_sales_summary;',
-  },
-  'pgvector-hnsw-params': {
-    unsafeSql: 'CREATE TABLE public.embeddings (id integer PRIMARY KEY, vec vector(1536));\nCREATE INDEX idx_embeddings_vec ON public.embeddings USING hnsw (vec vector_l2_ops);',
-    safeSql: 'CREATE TABLE public.embeddings (id integer PRIMARY KEY, vec vector(1536));\nCREATE INDEX CONCURRENTLY idx_embeddings_vec ON public.embeddings USING hnsw (vec vector_l2_ops) WITH (m = 16, ef_construction = 64);',
-  },
-  'create-trigger-on-hot-table': {
-    safeSql: 'SET lock_timeout = \'2s\';\nCREATE TRIGGER audit_orders AFTER INSERT ON orders\n  FOR EACH ROW EXECUTE FUNCTION log_order_change();',
-  },
-};
+function loadRuleDocs() {
+  if (!fs.existsSync(ruleDocsPath)) {
+    throw new Error(`Missing rule documentation file: ${ruleDocsPath}`);
+  }
+  return JSON.parse(fs.readFileSync(ruleDocsPath, 'utf8'));
+}
 
 function cleanFixtureSql(raw) {
   const directiveRe =
@@ -204,7 +134,6 @@ function indexLiveTestDirs() {
       .sort();
 
     const fileOverride = CURATED_FIXTURE_FILES[ruleId] ?? {};
-    const docOverride = CURATED_DOC_EXAMPLES[ruleId] ?? {};
     const unsafeFile = fileOverride.unsafeFile ?? files.find((f) => !f.startsWith('safe_')) ?? null;
     const safeFile = fileOverride.safeFile ?? files.find((f) => f.startsWith('safe_')) ?? null;
 
@@ -219,8 +148,8 @@ function indexLiveTestDirs() {
       dir: entry.name,
       unsafeFile,
       safeFile,
-      unsafeSql: docOverride.unsafeSql ?? rawUnsafe,
-      safeSql: docOverride.safeSql ?? rawSafe,
+      playgroundSql: rawUnsafe,
+      rawSafeSql: rawSafe,
     });
   }
   return map;
@@ -276,8 +205,10 @@ function main() {
     throw new Error(`Expected rules --json schema_version 3, got ${payload.schema_version}`);
   }
 
+  const ruleDocs = loadRuleDocs();
   const fixtureMap = indexLiveTestDirs();
   const missingFixtures = [];
+  const missingDocs = [];
 
   const rules = payload.rules.map((rule) => {
     const category = IMPACT_TO_CATEGORY[rule.impact];
@@ -285,13 +216,37 @@ function main() {
       throw new Error(`Unmapped impact "${rule.impact}" on rule "${rule.id}"`);
     }
     const fixture = fixtureMap.get(rule.id);
-    if (!fixture || !fixture.unsafeSql || !fixture.safeSql) {
+    if (!fixture || !fixture.playgroundSql || !fixture.rawSafeSql) {
       missingFixtures.push(rule.id);
     }
+    const doc = ruleDocs[rule.id];
+    const hasCompleteDoc =
+      doc &&
+      typeof doc.overview === 'string' &&
+      doc.overview.trim().length > 0 &&
+      typeof doc.why_it_breaks === 'string' &&
+      doc.why_it_breaks.trim().length > 0 &&
+      Array.isArray(doc.when_it_fires) &&
+      doc.when_it_fires.length > 0 &&
+      Array.isArray(doc.how_to_fix) &&
+      doc.how_to_fix.length > 0 &&
+      typeof doc.unsafe_sql === 'string' &&
+      doc.unsafe_sql.trim().length > 0 &&
+      typeof doc.safe_sql === 'string' &&
+      doc.safe_sql.trim().length > 0;
+
+    if (!hasCompleteDoc) {
+      missingDocs.push(rule.id);
+    }
+
     return {
       id: rule.id,
       title: rule.title,
       summary: rule.summary,
+      overview: doc?.overview?.trim() ?? rule.summary,
+      why_it_breaks: doc?.why_it_breaks?.trim() ?? '',
+      when_it_fires: doc?.when_it_fires ?? [],
+      how_to_fix: doc?.how_to_fix ?? [],
       impact: rule.impact,
       category_slug: category.slug,
       category_label: category.label,
@@ -304,14 +259,20 @@ function main() {
       fixture_dir: fixture?.dir ?? null,
       unsafe_file: fixture?.unsafeFile ?? null,
       safe_file: fixture?.safeFile ?? null,
-      unsafe_sql: fixture?.unsafeSql ?? '',
-      safe_sql: fixture?.safeSql ?? '',
+      unsafe_sql: doc?.unsafe_sql?.trim() ?? fixture?.playgroundSql ?? '',
+      safe_sql: doc?.safe_sql?.trim() ?? fixture?.rawSafeSql ?? '',
+      playground_sql: fixture?.playgroundSql ?? doc?.unsafe_sql?.trim() ?? '',
     };
   });
 
   if (missingFixtures.length > 0) {
     throw new Error(
       `Missing paired unsafe/safe live_tests fixtures for rules: ${missingFixtures.join(', ')}`,
+    );
+  }
+  if (missingDocs.length > 0) {
+    throw new Error(
+      `Missing or incomplete rule-docs.json entries for rules: ${missingDocs.join(', ')}`,
     );
   }
 

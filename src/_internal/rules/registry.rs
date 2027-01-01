@@ -146,7 +146,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "irreversible-migration",
         "Irreversible migration",
-        "Flags destructive operations that cannot be reversed.",
+        "Flags DROP, TRUNCATE, and breaking renames that destroy data or break live queries.",
         "data loss",
         ReversibilityRule,
         WITH_TIER1_THRESHOLD
@@ -154,49 +154,49 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "table-lock",
         "Strong table lock",
-        "Flags explicit locks that can block concurrent work.",
+        "Flags explicit LOCK TABLE statements that block concurrent reads or writes.",
         "availability",
         LockTableRule
     ),
     descriptor!(
         "drop-database",
         "Drop database",
-        "Flags database deletion.",
+        "Flags DROP DATABASE statements that wipe an entire database.",
         "data loss",
         DropDatabaseRule
     ),
     descriptor!(
         "drop-schema-cascade",
         "Drop schema with cascade",
-        "Flags schema-wide cascading deletion.",
+        "Flags DROP SCHEMA ... CASCADE statements that recursively delete every object in a schema.",
         "data loss",
         DropSchemaCascadeRule
     ),
     descriptor!(
         "destructive-general-cascade",
         "Destructive cascade",
-        "Flags cascading non-table drops.",
+        "Flags CASCADE on non-table drops (views, functions, types, constraints) that silently delete dependents.",
         "data loss",
         GeneralCascadeRule
     ),
     descriptor!(
         "destructive-cascade",
         "Drop table with cascade",
-        "Flags table drops that remove dependencies.",
+        "Flags DROP TABLE ... CASCADE statements that silently strip dependent views and foreign keys.",
         "data loss",
         CascadingDropRule
     ),
     descriptor!(
         "create-table-as-select",
         "Create table as select",
-        "Flags potentially expensive CTAS operations.",
+        "Flags CREATE TABLE AS SELECT statements that copy large datasets in one blocking transaction.",
         "performance",
         CreateTableAsSelectRule
     ),
     descriptor!(
         "size-aware-add-column",
         "Add column on a large table",
-        "Flags column additions that can rewrite large tables.",
+        "Flags ADD COLUMN with volatile defaults or rewrite-triggering options on large tables.",
         "rewrite",
         SizeAwareAddColumnRule,
         WITH_ROW_THRESHOLDS
@@ -204,7 +204,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "type-change-rewrite",
         "Type change rewrite",
-        "Flags column type changes that rewrite data.",
+        "Flags non-binary-coercible column type changes and access-method rewrites under ACCESS EXCLUSIVE.",
         "rewrite",
         TypeChangeRewriteRule,
         WITH_ROW_THRESHOLDS
@@ -212,7 +212,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "blocking-constraint",
         "Blocking constraint",
-        "Flags constraint changes that lock or scan tables.",
+        "Flags ADD CONSTRAINT and SET NOT NULL operations that scan tables or build indexes under blocking locks.",
         "locking",
         BlockingConstraintRule,
         WITH_ROW_THRESHOLDS
@@ -220,7 +220,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "require-concurrent-index",
         "Require concurrent index",
-        "Flags index changes that should use CONCURRENTLY.",
+        "Flags CREATE INDEX and DROP INDEX without CONCURRENTLY on existing tables.",
         "locking",
         ConcurrentIndexRule,
         WITH_ROW_THRESHOLDS
@@ -228,7 +228,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "require-concurrent-reindex",
         "Require concurrent reindex",
-        "Flags reindex operations that should use CONCURRENTLY.",
+        "Flags REINDEX TABLE and REINDEX INDEX without CONCURRENTLY on existing tables.",
         "locking",
         RequireConcurrentReindexRule,
         WITH_ROW_THRESHOLDS
@@ -250,7 +250,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "blocking-mat-view-refresh",
         "Blocking materialized-view refresh",
-        "Flags refreshes that block readers.",
+        "Flags REFRESH MATERIALIZED VIEW without CONCURRENTLY, which blocks all readers under ACCESS EXCLUSIVE.",
         "locking",
         MaterializedViewRefreshRule,
         WITH_ROW_THRESHOLDS
@@ -258,7 +258,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "blocking-partition-mutation",
         "Blocking partition mutation",
-        "Flags partition attach and detach locks.",
+        "Flags non-concurrent DETACH PARTITION and unvalidated ATTACH PARTITION locks on large tables.",
         "locking",
         PartitionLockRule,
         WITH_ROW_THRESHOLDS
@@ -294,21 +294,21 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "partition-strategy-mismatch",
         "Partition strategy mismatch",
-        "Flags incompatible partition attachment.",
+        "Flags ATTACH PARTITION FOR VALUES clauses that do not match the parent table's partition strategy.",
         "correctness",
         PartitionStrategyMismatchRule
     ),
     descriptor!(
         "restrictive-policy",
         "Restrictive policy",
-        "Flags policies that narrow row visibility.",
+        "Flags AS RESTRICTIVE row-level security policies that narrow row visibility for all matching roles.",
         "access control",
         RestrictivePolicyRule
     ),
     descriptor!(
         "disable-trigger",
         "Disable trigger",
-        "Flags disabled triggers.",
+        "Flags ALTER TABLE ... DISABLE TRIGGER statements that bypass business logic or constraint checks.",
         "correctness",
         DisableTriggerRule
     ),
@@ -322,21 +322,21 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "function-volatility-change",
         "Function volatility change",
-        "Flags changed function volatility.",
+        "Flags changing a function's volatility (IMMUTABLE/STABLE/VOLATILE), risking index corruption.",
         "query planning",
         FunctionVolatilityRule
     ),
     descriptor!(
         "missing-idempotency",
         "Missing idempotency",
-        "Flags migrations unsafe to rerun.",
+        "Flags DDL statements missing IF EXISTS or IF NOT EXISTS guards that fail on re-runs.",
         "operability",
         IdempotencyRule
     ),
     descriptor!(
         "concurrent-in-transaction",
         "Concurrent index in transaction",
-        "Flags CONCURRENTLY inside a transaction.",
+        "Flags CONCURRENTLY index, reindex, or partition commands inside a transaction block (SQLSTATE 25001).",
         "correctness",
         ConcurrentInsideTransactionRule
     ),
@@ -350,7 +350,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "vacuum-full",
         "Vacuum full",
-        "Flags VACUUM FULL in migrations.",
+        "Flags VACUUM FULL statements that rewrite the entire table under ACCESS EXCLUSIVE.",
         "locking",
         VacuumFullRule,
         WITH_ROW_THRESHOLDS
@@ -358,21 +358,21 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "opaque-dynamic-sql",
         "Opaque dynamic SQL",
-        "Flags SQL whose schema effects cannot be modeled.",
+        "Flags DO blocks and dynamic EXECUTE SQL whose locks and schema changes cannot be statically modeled.",
         "confidence",
         OpaqueDynamicSqlRule
     ),
     descriptor!(
         "volatile-default",
         "Volatile default",
-        "Flags volatile default expressions.",
+        "Flags VOLATILE default expressions (like random() or gen_random_uuid()) that force table rewrites on ADD COLUMN.",
         "correctness",
         VolatileDefaultRule
     ),
     descriptor!(
         "overbroad-grant",
         "Overbroad grant",
-        "Flags broad public privileges.",
+        "Flags GRANT ALL or write privileges granted to PUBLIC.",
         "access control",
         OverbroadGrantRule
     ),
@@ -386,7 +386,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "schema-drift",
         "Schema drift",
-        "Flags references missing from the baseline.",
+        "Flags statements referencing tables, columns, or objects missing from the synced production baseline.",
         "correctness",
         DriftDetectionRule
     ),
@@ -724,7 +724,7 @@ pub(crate) static PRIMARY_RULES: &[RuleDescriptor] = &[
     descriptor!(
         "chain-conflict",
         "Migration chain conflict",
-        "Flags statements that conflict with prior migration state.",
+        "Flags statements that contradict schema state created or dropped earlier in the migration chain.",
         "correctness",
         ConflictRule
     ),

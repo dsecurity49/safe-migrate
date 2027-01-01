@@ -4,6 +4,10 @@ export interface PrimaryRule {
   id: string;
   title: string;
   summary: string;
+  overview: string;
+  why_it_breaks: string;
+  when_it_fires: string[];
+  how_to_fix: string[];
   impact: string;
   category_slug: string;
   category_label: string;
@@ -22,6 +26,7 @@ export interface PrimaryRule {
   safe_file: string | null;
   unsafe_sql: string;
   safe_sql: string;
+  playground_sql: string;
 }
 
 export interface SecondaryRule {
@@ -69,12 +74,15 @@ export function tierMeta(tier: PrimaryRule['default_tier']): {
 
 export function buildPrComment(rule: PrimaryRule): string {
   const tier = tierMeta(rule.default_tier);
+  const fixSteps = rule.how_to_fix.map((step, i) => `${i + 1}. ${step}`).join('\n');
   return [
-    `### ${tier.label} — ${rule.title} (\`${rule.id}\`)`,
+    `### ${tier.label}: ${rule.title} (\`${rule.id}\`)`,
     '',
     `**Impact:** ${rule.impact}  `,
-    `**Why this breaks prod:** ${rule.summary}  `,
-    `**Recommendation:** ${rule.recipe}`,
+    `**What happens in Postgres:** ${rule.why_it_breaks}`,
+    '',
+    '**How to fix it:**',
+    fixSteps,
     '',
     '```sql',
     rule.safe_sql,

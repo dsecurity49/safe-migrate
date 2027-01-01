@@ -18,7 +18,7 @@ impl Rule for ConcurrentInsideTransactionRule {
         ViolationTier::Tier1
     }
     fn recipe(&self) -> &'static str {
-        "PostgreSQL does not allow concurrent operations (CREATE INDEX CONCURRENTLY, DROP INDEX CONCURRENTLY, REINDEX CONCURRENTLY, DETACH PARTITION CONCURRENTLY) inside a transaction block (BEGIN/COMMIT)."
+        "Move CONCURRENTLY statements (CREATE/DROP INDEX, REINDEX, DETACH PARTITION) outside BEGIN/COMMIT; PostgreSQL rejects them inside transactions with SQLSTATE 25001."
     }
 
     fn required_capabilities(&self) -> &'static [RuleCapability] {
